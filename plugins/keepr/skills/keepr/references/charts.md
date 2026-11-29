@@ -82,7 +82,7 @@ its label. Tell the person the label, never the id.
    days included.
 4. **The rows** — `groupBy: { "on": "<element>" }`. A date needs a `bucket`
    (`keepr_chart`'s description lists them): a stretch of time, or a part that
-   repeats, which makes one row for each day of the week (Sunday first), month
+   repeats, which makes one row for each day of the week (starting on the week start, below), month
    or hour, every one listed, read in the collection's time zone ("which day
    do I log the most?"); a time-of-day element has buckets of its own.
    `"on": "created.by"` makes a row per person who added the
@@ -139,6 +139,12 @@ not every line of an invoice that holds one. Two blocks joined by `and` are
 asked of one entry together. Such a block must be at the top of the filter
 or joined by `and`; under `or` or `not` keepr refuses it and says so —
 move it to the top, or group or split by a column instead. A block on another group only picks items.
+
+Weeks, and the rows of a day-of-the-week part, start on the collection's week start. To count them from another day,
+set the spec's top-level `weekStart` to `sunday` ... `saturday` (lower case);
+leave it out, or `null`, for the collection's own. keepr refuses any other
+value and says so, and a spec keepr hands back that names one can be sent back
+unchanged.
 
 The answer says which it counted ("keepr counted 128 Line entries in 40
 items"). Counting entries, a date column of the group can be the chart's

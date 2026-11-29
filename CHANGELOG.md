@@ -3,6 +3,12 @@
 Each release lists the two versions it carries: the skill's (which is also the
 plugin's) and the server's.
 
+## 2.114.0 — 2026-11-28
+
+Skill 2.114.0, keepr-mcp 0.98.0.
+
+- Your assistant can now ask for a chart's weeks to start on a day other than your collection's week start, and can send back a chart keepr gave it that names one.
+
 ## 2.113.0 — 2026-11-19
 
 Skill 2.113.0, keepr-mcp 0.97.0.
