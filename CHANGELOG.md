@@ -3,6 +3,12 @@
 Each release lists the two versions it carries: the skill's (which is also the
 plugin's) and the server's.
 
+## 2.114.1 — 2026-11-29
+
+Skill 2.114.1, keepr-mcp 0.98.1.
+
+- The skill and the connector know one more row code from keepr's published contract, setup_required: a record an import would add to a bundle's card while that bundle's required setup is not done yet. Your assistant says so and points to keepr, where the setup is finished or skipped.
+
 ## 2.114.0 — 2026-11-28
 
 Skill 2.114.0, keepr-mcp 0.98.0.
