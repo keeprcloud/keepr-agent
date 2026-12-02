@@ -290,13 +290,15 @@ option the element's type does not take is refused by the preview, by name;
 read the refusal rather than guessing another.
 
 **A date holds one value.** A date element, with a time or without, never
-takes `allowMultiple`, and a list sent to one is refused, naming it. For several
-dates on one record (doses, visits, nights away), add a repeating group with a
-date column: each entry is one date, with room for what goes with it. For a
-span, use two date elements, a start and an end (`rangeEnd` on the start). An
-element that already holds several dates keeps them until keepr cuts each to
-its earliest; leave its `allowMultiple` exactly as the schema shows it, and
-never add it to another.
+takes `allowMultiple`, and a list sent to one is refused, naming it, on every
+write: an item, an import row, a form. Send one date. For several dates on one
+record (doses, visits, nights away), add a repeating group with a date column:
+each entry is one date, with room for what goes with it. For a span, use two
+date elements, a start and an end (`rangeEnd` on the start). A few older
+records still hold a list under a date until keepr cuts each to its earliest:
+leave such a value out of a write, or send it back exactly as you read it, and
+never send a new list. If a card definition still shows `allowMultiple` on a
+date, leave it exactly as it is, and never add it to another.
 
 **A change to the shape of stored values waits for an answer.** Turning
 "Allow multiple" on or off on a card whose items hold values (or another

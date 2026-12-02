@@ -3,6 +3,12 @@
 Each release lists the two versions it carries: the skill's (which is also the
 plugin's) and the server's.
 
+## 2.115.0 — 2026-12-02
+
+Skill 2.115.0, keepr-mcp 0.99.0.
+
+- A date holds one value everywhere: keepr now refuses a list of dates on every write, including the few older dates that still held several, and your assistant sends one date. A record that still holds such a list keeps it until keepr keeps only its earliest date.
+
 ## 2.114.1 — 2026-11-29
 
 Skill 2.114.1, keepr-mcp 0.98.1.
