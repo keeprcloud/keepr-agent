@@ -3,6 +3,18 @@
 Each release lists the two versions it carries: the skill's (which is also the
 plugin's) and the server's.
 
+## 2.115.2 — 2026-12-02
+
+Skill 2.115.2, keepr-mcp 0.99.1. Also the first release of 2.115.1, below.
+
+- A date holds one value in every filter too: an older date that still holds several is read as its earliest, so a filter, a rule or a reminder over it answers by that one date. Your assistant's KQL notes say so.
+
+## 2.115.1 — 2026-12-02
+
+Skill 2.115.1, keepr-mcp 0.99.1.
+
+- The skill and the connector know one more row code from keepr's published contract, value_not_allowed_next: a choice whose status flow does not allow the move a row makes, such as a paid invoice set back to draft. Your assistant names the values that may follow, or asks a manager when only a manager can make the move.
+
 ## 2.115.0 — 2026-12-02
 
 Skill 2.115.0, keepr-mcp 0.99.0.

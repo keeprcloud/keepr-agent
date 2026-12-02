@@ -221,8 +221,8 @@ A date's day of the week, hour of the day or month, as a segment after it:
   3)` is every day but Monday (`3` is no weekday, so it rules nothing out).
 - **Time zone**: `created`, `updated` and a date and time are read in the
   collection's time zone; a date element is a calendar day with no zone.
-- **A date list** (an element allowing several dates) matches if any entry
-  does.
+- **A date holds one value.** An older date that still holds several dates
+  is read as its **earliest** date, by every operator and every part.
 
 `created.weekday in (sat, sun)`, `created.hour >= 9 and created.hour < 17`,
 `due.month = dec`.
@@ -256,7 +256,9 @@ reached only through publishing or a link have no author, so
   `me-too = 0` the ones nobody has backed yet. `~` is refused.
 - **date**, **date and time**, **time**: ranges compare as dates; blanks are excluded
   from ranges (`due < today` does not match an empty due date — add
-  `or due is empty` if you mean that).
+  `or due is empty` if you mean that). A date holds one value: an older date
+  that still holds several is read as its earliest, so `visits >= today` does
+  not match one whose first date is past, even if a later one is ahead.
 - **boolean**: `=` only; `~` and ranges match nothing.
 - **item lookup**: an id matches the stored link; a non-hex string matches the
   **title** of the linked item (`resident = "Molly Blake"`, `resident ~ blake`).
@@ -304,8 +306,9 @@ it, and nothing else:
   or by its `#id`. A date or date and time column holding one date takes its
   `.weekday`, `.hour` (a date and time only) and `.month`, as a date element
   does at the top, read in the collection's time zone: `dose has (given.hour
-  >= 9 and given.hour < 17)` is a dose given in working hours (a column
-  holding several dates in an entry is refused there). Any other dotted path, a
+  >= 9 and given.hour < 17)` is a dose given in working hours (an older
+  column that still holds several dates in an entry is read by its earliest).
+  Any other dotted path, a
   `{{reference}}` and a second `has` inside a block are refused, and so is any
   other operator on the group itself (`ingredient = butter`).
 - `.count` takes a number with `=`, `!=`, `>`, `>=`, `<`, `<=`, `in` and
