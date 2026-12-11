@@ -3,6 +3,12 @@
 Each release lists the two versions it carries: the skill's (which is also the
 plugin's) and the server's.
 
+## 2.116.0 — 2026-12-10
+
+Skill 2.116.0, keepr-mcp 0.99.1.
+
+- A filter can find records by their links: id.blocked-by is not empty finds everything something blocks, id.linked is empty everything with no link, and so on for each link type. Only links to records you can read count. Your assistant's KQL notes say how.
+
 ## 2.115.2 — 2026-12-02
 
 Skill 2.115.2, keepr-mcp 0.99.1. Also the first release of 2.115.1, below.
