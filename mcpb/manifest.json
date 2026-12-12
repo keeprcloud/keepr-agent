@@ -2,7 +2,7 @@
 	"manifest_version": "0.3",
 	"name": "keepr",
 	"display_name": "keepr",
-	"version": "0.99.1",
+	"version": "0.99.6",
 	"description": "Read, add and change the records you keep in keepr, from Claude.",
 	"long_description": "Connects Claude to your keepr account through its API. Read your collections, add records from a sentence, a list or a spreadsheet, and propose changes to cards — each write is dry-run first and shown to you before anything is committed. No key needed: the first time, Claude opens keepr in your browser and you click Allow. Or paste an API key from keepr (My Profile → API keys); it is stored by Claude, never in a file.",
 	"author": {
@@ -52,7 +52,7 @@
 	"tools": [
 		{
 			"name": "keepr_collections",
-			"description": "Who this connection acts as, what it may do (read, write, change cards, delete), and every keepr collection it can reach: the access level in each, whether items can be written there, and whether its cards can be changed."
+			"description": "Who this connection acts as, what it may do (read, write, change cards, delete), and every keepr collection it can reach, with the access level in each and whether its items and its cards can be changed there."
 		},
 		{
 			"name": "keepr_schema",
@@ -60,11 +60,11 @@
 		},
 		{
 			"name": "keepr_get_items",
-			"description": "Reads items from a keepr collection: a page, a count, items by id, or an item's comments, each with its tags by name."
+			"description": "Reads items from a keepr collection: a page, a count, items by id, or an item's comments, with tags by name."
 		},
 		{
 			"name": "keepr_combined_lists",
-			"description": "Lists the combined lists the person can read: one kind of record across all their collections."
+			"description": "Lists the combined lists the person can read (one kind of record across their collections): the saved ones (id, name, match) and keepr's suggestions where two or more collections hold the same kind."
 		},
 		{
 			"name": "keepr_search",
@@ -76,7 +76,7 @@
 		},
 		{
 			"name": "keepr_chart",
-			"description": "Asks keepr for totals, counts and averages over a collection's items, or a repeating group's entries, answered as a table: how much, how many, the average, earliest and latest, shares of yes, money per currency, measurements in one unit, by month or by category."
+			"description": "Asks keepr for totals, counts and averages over a collection's items or a repeating group's entries, answered as a table: by month or category, money per currency, measurements in one unit."
 		},
 		{
 			"name": "keepr_history",
@@ -88,15 +88,15 @@
 		},
 		{
 			"name": "keepr_update_item",
-			"description": "Changes elements on existing keepr items, and adds or takes off their tags."
+			"description": "Changes elements of existing keepr items, and adds or takes off their tags: one by `item_id`, or many by `ids` or a KQL `q` with `collection` (one change to every item, all or nothing)."
 		},
 		{
 			"name": "keepr_change_card",
-			"description": "Moves items to another card through `fills`."
+			"description": "Moves items to another card."
 		},
 		{
 			"name": "keepr_change_card_status",
-			"description": "How far a card change running as a background task (keepr_change_card answered with a task) has got: its status, how many items moved, were skipped and why, or failed, the failures in keepr's words, and the rules it ran."
+			"description": "How far a card change running as a background task has got: its status, how many items moved, were skipped and why, or failed, and the rules it ran."
 		},
 		{
 			"name": "keepr_add_comment",
@@ -112,7 +112,7 @@
 		},
 		{
 			"name": "keepr_propose_setup",
-			"description": "Previews setting up a collection, changing nothing: new cards, layouts of every kind, saved filters, quick adds, related lists, element sets, tags, automations, notifications, charts and dashboards."
+			"description": "Previews setting up a collection, changing nothing: cards, layouts of every kind, filters, quick adds, related lists, tags, rules, notifications, charts and dashboards."
 		},
 		{
 			"name": "keepr_apply_setup",

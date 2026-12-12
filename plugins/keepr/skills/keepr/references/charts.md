@@ -51,7 +51,8 @@ its owner's to fix in keepr; ask the same question as a spec meanwhile.
 ## Building a spec from the schema
 
 Read `keepr_schema` for the collection first. Every name in a spec — the card,
-each element, each choice in a filter — comes from it.
+each element, each choice in a filter — comes from it. Over MCP, the spec's
+whole shape, every key at every level, is `keepr_schema` with `grammar: "chart"`.
 
 An element field — a measure's `element`, and the `on` of `groupBy`,
 `splitBy` and `time` — takes the element's name or its `#id` from

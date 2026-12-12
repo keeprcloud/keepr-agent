@@ -140,6 +140,40 @@ var keyWords = {
   nothingToDisconnect: "This server is not connected to keepr. Nothing to disconnect."
 };
 
+// dist/src/keeprUrl.js
+var DEFAULT_KEEPR_URL = "https://api.keepr.cloud";
+var LOOPBACK_HOSTS = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]"]);
+function resolveBaseUrl(envUrl, storedUrl) {
+  const fromEnv = (envUrl ?? "").trim();
+  const raw = (fromEnv || (storedUrl ?? "").trim() || DEFAULT_KEEPR_URL).trim();
+  const where = fromEnv ? "KEEPR_URL" : "The url in ~/.config/keepr/credentials";
+  const refuse = (why) => ({
+    baseUrl: DEFAULT_KEEPR_URL,
+    refused: `${where} ${why} This server sends the person's keepr credential to that address, so it will not start with it. It takes an https:// address, or http:// only for localhost, 127.0.0.1 or [::1] (a keepr running on this computer). ${fromEnv ? "Fix or unset KEEPR_URL" : "Edit that file's url, or sign in again"}, then restart this server. Nothing was sent.`
+  });
+  let u;
+  try {
+    u = new URL(raw);
+  } catch {
+    return refuse("is not a web address.");
+  }
+  if (u.username || u.password)
+    return refuse("carries a user name or password in the address.");
+  const kept = () => ({ baseUrl: `${u.origin}${u.pathname}`.replace(/\/+$/, ""), refused: null });
+  if (u.protocol === "https:")
+    return kept();
+  if (u.protocol === "http:" && LOOPBACK_HOSTS.has(u.hostname))
+    return kept();
+  return refuse(u.protocol === "http:" ? `names ${u.protocol}//${u.hostname}, which is plain http to another computer: the credential would cross the network in the clear.` : `uses ${u.protocol}, which is not https.`);
+}
+function apiUrl(baseUrl, path) {
+  const base = new URL(baseUrl);
+  if (base.protocol !== "https:" && base.protocol !== "http:")
+    throw new Error("the keepr address must be an http or https URL");
+  const prefix = base.pathname.replace(/\/+$/, "");
+  return new URL(`${base.origin}${prefix}${path.startsWith("/") ? path : `/${path}`}`);
+}
+
 // dist/src/config.js
 var CREDENTIALS_RELATIVE = [".config", "keepr", "credentials"];
 function toolsetFromEnv(value) {
@@ -182,7 +216,10 @@ function loadConfig(env = process.env) {
 function loadKeyConfig(env, toolset) {
   const withoutKey = () => {
     const stored = readStoredCredentials(env);
-    const baseUrl = (env.KEEPR_URL || stored.url || "https://api.keepr.cloud").trim().replace(/\/+$/, "");
+    const url = resolveBaseUrl(env.KEEPR_URL, stored.url);
+    const baseUrl = url.baseUrl;
+    if (url.refused)
+      return { baseUrl, apiKey: null, keySource: null, keyProblem: url.refused, urlRefused: true };
     if (stored.unreadable) {
       return { baseUrl, apiKey: null, keySource: null, keyProblem: `~/${CREDENTIALS_RELATIVE.join("/")} is not a file keepr can read, so this server cannot sign in. The person can delete it, then connect again with keepr_connect.` };
     }
@@ -227,6 +264,7 @@ var TIMEOUT_MS = 12e4;
 var PACE_BELOW_REMAINING = 5;
 var PACE_MAX_WAIT_MS = 65e3;
 var DEFAULT_MAX_WAIT_MS = 5e3;
+var REDIRECT_ANSWER = `{"code":"redirect_refused","message":"keepr's address answered with a redirect, which is never followed. Point KEEPR_URL at keepr itself, not a proxy or a login page. A write may have landed: read the record before repeating it."}`;
 var FileChangedError = class extends Error {
   expected;
   sent;
@@ -251,10 +289,6 @@ var KeeprTransportError = class extends Error {
 };
 var STATUS_HINTS = {
   400: "The request was malformed. The message names the failing rule.",
-  // Credential-neutral (the KPR-246 follow-up): the files-only server and
-  // every connection hold no key, so this names none. guard.ts adds what
-  // fixes it for the credential this server holds — the reconnect sentence
-  // on a keepr_connect connection, a new key for a key (src/keys.ts).
   401: "keepr refused the credential this server signs in with: it was revoked, disconnected or has expired, or the account is inactive. Repeating the call does not help.",
   403: "Authenticated, but not allowed to do this. Read the message: it may be scope, role, an unverified email address, or an archived collection.",
   404: "Not found, or not reachable with this credential. Hidden collections answer 404 rather than 403, so this may mean it is not allowed into it. Do not go looking through other collections for somewhere the data fits.",
@@ -350,6 +384,10 @@ var KeeprHttp = class {
         }
         throw new KeeprTransportError(`Cannot reach ${this.baseUrl}. ${err?.message ?? String(err)}`, url, err);
       }
+      if (res.type === "opaqueredirect" || res.status > 299 && res.status < 400 && res.status !== 304) {
+        void res.body?.cancel();
+        res = new Response(REDIRECT_ANSWER, { status: res.status || 302 });
+      }
       const rate = readRateLimit(res.headers);
       if (rate)
         this.lastRateLimit = rate;
@@ -414,15 +452,6 @@ var KeeprHttp = class {
       headers["X-Request-Id"] = requestId;
     return headers;
   }
-  /**
-   * A streamed upload, over node:http rather than fetch. MEASURED (KPR-182,
-   * Node 24, a 300 MB file to a reader slowed to 100 MB/s): fetch's request
-   * body ignores backpressure and the process grew by the whole file (333
-   * MB), with a ReadableStream body and with openAsBlob alike; node:http
-   * piping grew by 58 MB, flat. So the file goes through pipeline(), which
-   * reads the next chunk only when the socket has taken the last one.
-   * Answers a Response, so the retry and parsing above do not care which.
-   */
   sendStream(url, method, opts, file, auth) {
     const { parts, contentType, length } = multipartParts(file);
     const target = new URL(url);
@@ -467,11 +496,12 @@ var KeeprHttp = class {
       method,
       headers,
       body,
-      signal: AbortSignal.timeout(opts.timeoutMs ?? TIMEOUT_MS)
+      signal: AbortSignal.timeout(opts.timeoutMs ?? TIMEOUT_MS),
+      redirect: "manual"
     };
   }
   buildUrl(path, query) {
-    const url = new URL(path.startsWith("/") ? path : `/${path}`, this.baseUrl);
+    const url = apiUrl(this.baseUrl, path);
     for (const [k, v] of Object.entries(query ?? {})) {
       if (v === void 0 || v === null || v === "")
         continue;
@@ -485,7 +515,6 @@ var KeeprHttp = class {
       return Math.min(retryAfter * 1e3, PACE_MAX_WAIT_MS);
     return 2 ** attempt * 1e3;
   }
-  /** Wait out a nearly-exhausted window instead of spending it on 429s — unless that is longer than the caller allows. */
   async paceIfNearLimit(maxWaitMs) {
     const rl = this.lastRateLimit;
     if (!rl || rl.remaining === null || rl.remaining > PACE_BELOW_REMAINING)
@@ -598,7 +627,7 @@ var CLIENT_UNUSED_MAX_AGE_MS = 20 * 36e5;
 var HTTP_TIMEOUT_MS = 15e3;
 var LOCK_STALE_MS = 4 * 2 * HTTP_TIMEOUT_MS;
 var LOCK_WAIT_MS = 2 * HTTP_TIMEOUT_MS + 5e3;
-var LOOPBACK_HOSTS = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]"]);
+var LOOPBACK_HOSTS2 = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]"]);
 var BUSY_SAVING = "Another keepr window on this computer is saving its sign-in right now, so nothing was saved. Call keepr_connect again in a moment.";
 function credentialsFileFor(env) {
   const home = (env.HOME || env.USERPROFILE || "").trim();
@@ -706,9 +735,7 @@ var LocalConnection = class {
   starting = null;
   refreshing = null;
   meta = null;
-  /** Set when the server refused the refresh token: the person must connect again. */
   revoked = false;
-  /** When this process last gave up waiting for another's refresh. */
   lockBusyAt = 0;
   fetchImpl;
   openBrowser;
@@ -726,26 +753,18 @@ var LocalConnection = class {
     this.clientName = opts.clientName ?? defaultClientName();
     this.stored = storedConnectionFor(opts.credentialsFile, opts.baseUrl);
   }
-  /** Holds a refresh token for this API — what "connected" means before the first request proves it. */
   get connected() {
     return Boolean(this.stored?.refreshToken);
   }
   get scopes() {
     return this.stored?.scopes ?? [];
   }
-  /** True while a flow is open and waiting for the person. */
   get waiting() {
     return Boolean(this.flow && !this.flow.outcome);
   }
-  /**
-   * Another process held the refresh lock past our wait just now. A 401 in
-   * this state means "renewal in progress elsewhere", not "disconnected".
-   */
   get busyElsewhere() {
     return this.lockBusyAt > 0 && Date.now() - this.lockBusyAt < this.lockWaitMs * 2;
   }
-  // lock waits are wall-clock, like the lock's mtime
-  // ------------------------------------------------------------ BearerSource
   async token() {
     const s = this.stored;
     if (!s?.refreshToken)
@@ -761,16 +780,9 @@ var LocalConnection = class {
       return null;
     return this.refresh(rejected);
   }
-  /** One refresh at a time in this process; the lock does the same across processes. */
   refresh(rejected) {
     if (!this.refreshing) {
-      this.refreshing = this.withLock(
-        () => this.refreshLocked(rejected),
-        // No lock, no refresh: spending the refresh token without it is
-        // exactly how a replay happens. The token in hand goes out; if it
-        // is dead, the 401 says so and the next call tries again.
-        () => this.stored?.accessToken ?? null
-      ).finally(() => {
+      this.refreshing = this.withLock(() => this.refreshLocked(rejected), () => this.stored?.accessToken ?? null).finally(() => {
         this.refreshing = null;
       });
     }
@@ -806,7 +818,12 @@ var LocalConnection = class {
       grant_type: "refresh_token",
       refresh_token: s.refreshToken,
       client_id: s.clientId
-    }).catch(() => null);
+    }, "token request").catch((err) => {
+      if (err instanceof SignInRedirect)
+        process.stderr.write(`keepr-mcp: ${err.message}
+`);
+      return null;
+    });
     if (!res)
       return s.accessToken ?? null;
     if (res.status === 400 && res.json?.error === "invalid_grant") {
@@ -829,11 +846,6 @@ var LocalConnection = class {
     this.write(readDoc(this.opts.credentialsFile));
     return body.access_token;
   }
-  /**
-   * Run `fn` holding `credentials.lock`, or `onTimeout` when another holder
-   * keeps it past lockWaitMs. The lock holds its holder's id, so a holder
-   * removes only its own; a lock is broken only past LOCK_STALE_MS.
-   */
   async withLock(fn, onTimeout) {
     const file = this.opts.credentialsFile;
     if (!file)
@@ -887,11 +899,6 @@ var LocalConnection = class {
       }
     }
   }
-  // ------------------------------------------------------------ connecting
-  /**
-   * Start the flow, or wait on the one already open. Resolves within
-   * `waitMs` with connected, failed, or waiting (the flow keeps listening).
-   */
   async connect(waitMs) {
     const doc = readDoc(this.opts.credentialsFile);
     if (!doc.ok)
@@ -951,12 +958,6 @@ var LocalConnection = class {
     flow.browserOpened = this.openBrowser(flow.url);
     return flow;
   }
-  /**
-   * Revoke the grant on the server and forget it here. Under the lock, with
-   * the refresh token re-read from the file: a process holding a rotated-away
-   * token would otherwise revoke nothing (the API answers 200 to an unknown
-   * token) and still forget the live one.
-   */
   async disconnect() {
     if (this.flow && !this.flow.outcome) {
       this.flow.finish({ state: "failed", message: "Disconnected before the connection was approved." });
@@ -974,7 +975,7 @@ var LocalConnection = class {
               token: s.refreshToken,
               token_type_hint: "refresh_token",
               client_id: s.clientId
-            });
+            }, "revocation request");
             revokedOnServer = res.ok;
           }
         } catch {
@@ -986,7 +987,6 @@ var LocalConnection = class {
       return { revokedOnServer, busy: false };
     }, () => ({ revokedOnServer: false, busy: true }));
   }
-  /** Adopt the file's connection when this process holds none — another process may have made it. */
   refreshFromDisk() {
     if (this.stored?.refreshToken)
       return;
@@ -996,30 +996,26 @@ var LocalConnection = class {
       this.revoked = false;
     }
   }
-  /** Close a waiting flow's listener — process exit, and tests. */
   close() {
     if (this.flow && !this.flow.outcome)
       this.flow.finish({ state: "failed", message: "The keepr plugin stopped." });
   }
-  /** The authorization server's metadata, checked once and kept for the process. */
   async metadata() {
     if (this.meta)
       return this.meta;
-    const res = await this.fetchImpl(`${this.opts.baseUrl}/.well-known/oauth-authorization-server`, {
+    const res = await this.fetchImpl(apiUrl(this.opts.baseUrl, "/.well-known/oauth-authorization-server").toString(), {
       headers: { Accept: "application/json" },
       signal: AbortSignal.timeout(HTTP_TIMEOUT_MS)
     });
     if (!res.ok)
       throw new Error(`HTTP ${res.status} from the authorization server metadata`);
+    if (res.redirected && originOf(res.url) !== new URL(this.opts.baseUrl).origin) {
+      throw new Error("the authorization server metadata was served from a different address than keepr's own");
+    }
     const meta = await res.json();
     this.meta = checkedMetadata(meta, this.opts.baseUrl);
     return this.meta;
   }
-  /**
-   * A client_id the server will still recognise: one registered recently and never used, else a fresh one.
-   * Its refusals offer keepr_connect again, never an API key (ruling d05: no person handles a key to
-   * connect; files-only mode reads none — KPR-246 review).
-   */
   async ensureClient(meta) {
     const s = this.stored;
     const usable = s && s.issuer === meta.issuer && !s.clientUsed && this.now() - s.clientRegisteredAt < CLIENT_UNUSED_MAX_AGE_MS;
@@ -1027,7 +1023,7 @@ var LocalConnection = class {
       return s.clientId;
     if (!meta.registration_endpoint)
       throw new Error("keepr at this address does not offer client registration, so this plugin cannot connect itself to it.");
-    const res = await this.fetchImpl(meta.registration_endpoint, {
+    const res = await signInFetch(this.fetchImpl, "registration", meta.registration_endpoint, {
       method: "POST",
       headers: { Accept: "application/json", "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -1168,7 +1164,7 @@ var LocalConnection = class {
       redirect_uri: flow.redirectUri,
       client_id: flow.clientId,
       code_verifier: flow.verifier
-    }).catch((err) => ({ ok: false, status: 0, json: { error_description: err.message } }));
+    }, "token request").catch((err) => ({ ok: false, status: 0, json: { error_description: err.message } }));
     const body = exchanged.json;
     if (!exchanged.ok || typeof body?.access_token !== "string" || typeof body?.refresh_token !== "string") {
       const why = typeof body?.error_description === "string" ? cleanText(body.error_description, 600) : `HTTP ${exchanged.status}`;
@@ -1200,7 +1196,7 @@ var LocalConnection = class {
           token: minted.refreshToken,
           token_type_hint: "refresh_token",
           client_id: minted.clientId
-        }).catch(() => null);
+        }, "revocation request").catch(() => null);
         withdrawn = Boolean(r?.ok);
       }
       try {
@@ -1216,9 +1212,8 @@ var LocalConnection = class {
     send(200, true, "You can close this tab and go back to Claude.");
     flow.finish({ state: "connected", scopes });
   }
-  /** Form-encoded, which is what the token and revocation endpoints are written for. */
-  async post(endpoint, fields) {
-    const res = await this.fetchImpl(endpoint, {
+  async post(endpoint, fields, what) {
+    const res = await signInFetch(this.fetchImpl, what, endpoint, {
       method: "POST",
       headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams(fields).toString(),
@@ -1233,12 +1228,6 @@ var LocalConnection = class {
     }
     return { ok: res.ok, status: res.status, json };
   }
-  /**
-   * Merge the `oauth` block into a document read under the lock, keeping
-   * everything else in it. A file that cannot be read is never written; a
-   * write that fails leaves the connection working in memory, and says so on
-   * stderr (never a token).
-   */
   write(doc) {
     const file = this.opts.credentialsFile;
     if (!file || !doc.ok)
@@ -1254,16 +1243,6 @@ var LocalConnection = class {
 `);
     }
   }
-  /**
-   * write(), outside a refresh: under credentials.lock, with the file re-read
-   * there, so it cannot land between another process's read and write —
-   * keepr.py's (its `keeprPy` block, KPR-249) or another window's. Never
-   * without the lock (KPR-270: it used to write anyway, from a document read
-   * outside it, when the wait ran out). withLock keeps trying for the lock
-   * for lockWaitMs — every 50 ms, breaking a dead holder's lock at once and a
-   * stale one past LOCK_STALE_MS — and when a live holder keeps it longer,
-   * nothing is written and this answers false: busy, try again.
-   */
   async writeLocked() {
     return this.withLock(async () => {
       this.write(readDoc(this.opts.credentialsFile));
@@ -1271,6 +1250,16 @@ var LocalConnection = class {
     }, () => false);
   }
 };
+var SignInRedirect = class extends Error {
+};
+async function signInFetch(fetchImpl, what, url, init) {
+  const res = await fetchImpl(url, { ...init, redirect: "manual" });
+  if (res.type === "opaqueredirect" || res.status >= 300 && res.status < 400) {
+    void res.body?.cancel().catch(() => void 0);
+    throw new SignInRedirect(`keepr's sign-in service answered the ${what} with a redirect${res.status ? ` (HTTP ${res.status})` : ""}. A ${what} is never redirected, so it was not followed and nothing was sent anywhere else. If KEEPR_URL names a proxy or a login page in front of keepr, point it at keepr itself.`);
+  }
+  return res;
+}
 function checkedMetadata(meta, baseUrl) {
   if (!meta || typeof meta.issuer !== "string" || typeof meta.authorization_endpoint !== "string" || typeof meta.token_endpoint !== "string") {
     throw new Error("the authorization server metadata is incomplete");
@@ -1290,7 +1279,7 @@ function checkedMetadata(meta, baseUrl) {
   } catch {
     throw new Error("the authorization endpoint is not a URL");
   }
-  const localApi = base.protocol === "http:" && LOOPBACK_HOSTS.has(base.hostname);
+  const localApi = base.protocol === "http:" && LOOPBACK_HOSTS2.has(base.hostname);
   if (!(consent.protocol === "https:" || consent.protocol === "http:" && localApi)) {
     throw new Error(`the consent page must be https, not ${consent.protocol}`);
   }
@@ -1321,7 +1310,7 @@ async function within(promise, ms) {
 }
 
 // dist/src/contract.snapshot.files.json
-var contract_snapshot_files_default = { version: "3828df3191a8", writeContract: { maxBatch: 200 }, errorCodes: { shape: [{ code: "attachment_in_use", means: "409 on DELETE /api/items/{id}/attachments/{aid}: the attachment is the value of a file element (element names it), or of a file column of one entry of a repeating group (element names the group, with column and entryId) \u2014 clear or replace the value with an item write instead (an entry: its own door, or remove the entry); never met by a row" }, { code: "attachments_disabled", means: "a new or changed file value while the collection's attachments are switched off (the stored value, unchanged, still saves) \u2014 or a row that removes a repeating group's entry holding a file then (its files would go with it)" }, { code: "confirmations_not_settable", means: "a value for a confirmations element: keepr keeps that count from the people who confirmed \u2014 leave it out (the stored count re-sent unchanged is fine), and confirm with POST /api/items/{id}/confirmations/{element}" }, { code: "driven_element", means: "the element is system-owned; its value is computed, never sent" }, { code: "file_already_used", means: "the same file named twice under one element, or a file another element of the item already holds" }, { code: "file_not_found", means: "an id under a file element that is not a file this write may use: unknown, deleted, someone else's, or on another item (one answer for every reason)" }, { code: "file_not_settable", means: "a file element's value is set by a person (the item form) or keepr_attach_file, never by an import row, a bulk edit or an automation: only the stored value, unchanged, may ride along \u2014 a new value, another one, or a blank on a stored file is refused" }, { code: "file_too_large", means: "the file is larger than its effective per-file cap: the element's maxSizeMb, lowered to the collection's per-file cap where that is smaller (limitMb carries the cap met; the schema read gives both)" }, { code: "file_wrong_kind", means: 'the element takes photos only (accept: "image") and the file is not one keepr could read as a photo \u2014 a PDF never is' }, { code: "invalid_choice", means: "not one of the element's choice values" }, { code: "invalid_color", means: 'not a color keepr reads: a hex with its # ("#1f6feb", "#abc"), rgb(r, g, b) with whole numbers 0\u2013255, or one of the 22 choice color names; a translucent color is refused too' }, { code: "invalid_currency", means: `not an ISO 4217 code keepr knows, a symbol that names several currencies ("kr"), or outside the element's currencies` }, { code: "invalid_email", means: "not local@domain.tld, or over 254 characters" }, { code: "invalid_entry", means: `an entry of a repeating group is not one: not an object, a key an entry does not take (an entry is { "id"?, "elements": { \u2026 } } or { "id"?, "section": "<title>" } \u2014 a column's value goes under "elements"), its id twice in the list, a section heading on a group without them or with columns beside it, or an entry made a heading (or a heading an entry); position and entryId name it` }, { code: "invalid_entry_op", means: `an entry operation (KPR-677: add, update, remove or move ONE entry of a repeating group \u2014 the itemEntry* endpoints, a bulk row's "entries") is malformed: an unknown op or key, no entryId on update/remove/move, "elements" beside "section", an update with nothing to change, a position that is not a whole number from 1 or is past the end, the same group under "elements" and "entries", entries on a new row, or an entryId in a bulk patch (an entry id belongs to one item: over a selection only "add")` }, { code: "invalid_location", means: "neither an address nor a coordinate pair, or the half the element's accept setting forbids" }, { code: "invalid_lookup", means: "not a 24-hex id or a $ref, or an array on a single-valued element" }, { code: "invalid_phone", means: "unparseable, or impossible in the numbering plan of the element's country" }, { code: "invalid_unit", means: "not a unit of that measurement's measure (or of any of its measures), nor one of its own units, or outside the element's allowlist" }, { code: "invalid_url", means: "not a link keepr stores: a scheme off its list (http, https, mailto, tel, sms, geo, facetime, spotify, zoommtg, msteams, slack), a space inside, or neither a link nor a host" }, { code: "pattern", means: "a short text that does not fit the element's pattern (the collection schema gives it); the message is the element author's own sentence" }, { code: "range", means: "outside a declared bound \u2014 a rating past max, a number past min/max, a date outside its bounds or on a disallowed weekday" }, { code: "repeating_group_not_settable", means: `a value for a repeating group on a path that does not write entries (a rule, multi add, quick add) \u2014 leave it out, or send "" or null; items, bulk, ingest and a public form's submit write entries, and a rule's create-item may copy the trigger item's entries into a group of the new item with the whole value "{{trigger.<group>}}"` }, { code: "required", means: "a required element was empty or missing" }, { code: "sequence_element", means: "the element is numbered by the server (options.sequence); its value cannot be written \u2014 refused in strict mode, dropped otherwise" }, { code: "too_few_entries", means: "a repeating group holds fewer entries than its minEntries (min and count carry both; section headings do not count)" }, { code: "too_long", means: "longer than the element allows (limit carries it): the element's own maxLength, else 255 characters for a short text, 20,000 long (50,000 extended), 100,000 rich (250,000 extended), 2,048 for a url" }, { code: "too_many_dates", means: "no longer produced: every new list for a date is refused (type) since a date holds one value. It meant more than 1,000 distinct entries in a date or date-time list (limit carries it), and an automation run row written before may still carry it" }, { code: "too_many_entries", means: "a repeating group's list is longer than its maxEntries (max and count carry both; section headings count); an entry operation's add that would make it so" }, { code: "too_many_files", means: "more files than a file element holds (limit carries it: 20)" }, { code: "type", means: "the value does not coerce to the element's data type" }, { code: "unknown_element", means: "no element of that name on the card (strict mode only; non-strict drops the key)" }, { code: "unknown_entry", means: `an entry's "id" is not one this item's group holds \u2014 keepr issues entry ids: leave "id" out to add a new entry, or read the item for the ids it holds` }, { code: "user_not_found", means: "no existing, active account with that id" }, { code: "value_not_allowed_next", means: "a move the choice's status flow (the schema's flow) does not allow: a new record starts only at a start value, a value moves only to what may follow it, a manager's move needs a manager, and a value is never cleared; allowed lists what this writer may move to, reason says which (start, not_next, manager, clear)" }], row: [{ code: "account_already_linked", means: "another item of this collection already links that account" }, { code: "account_link_needs_access", means: "the row sets or changes the account link on a card a group built from records reads, changes a field such a group's rule reads on a linked record so that its person could join, or changes a field such a rule reads through this record (a looked-up record's name, a record a total counts), and the caller lacks, across the collection, the access that group gives \u2014 a manager makes the change" }, { code: "ambiguous_tag", means: "a tags name could be more than one tag; candidates lists each one's tagId and path \u2014 send the path or the id" }, { code: "attestation_required", means: "the record's card requires a signature on every change (record.attest in the schema) and the upsert row would change it without one: no X-Attestation header, an expired one, another person's, or one minted for another card or collection \u2014 nothing is written (as PUT answers 428). A person signed in to keepr signs (POST /api/auth/attest); an API key or an assistant cannot, so ask the person to make the change in keepr. A row that changes nothing is skipped, never refused" }, { code: "card_in_sub_collection", means: "hint.code on a card_not_allowed row: the card belongs to a sub-collection (hint.collection_id, hint.name) \u2014 ingest the row there" }, { code: "card_mismatch", means: "an upsert matched an item of a different card; card cannot change on upsert" }, { code: "card_not_allowed", means: "the card exists but is not writable in this collection" }, { code: "card_unknown", means: "no card definition with that key or id" }, { code: "duplicate", means: "create mode, and that (system, externalId) pair already exists \u2014 switch to upsert" }, { code: "duplicate_value", means: 'another item of the card already holds this value of a unique element (text and email compared ignoring case); itemId and title name it when you can read it \u2014 use mode "upsert" keyed on the element to re-run an import' }, { code: "element_read_only", means: 'reason "grant": the element is shown to the caller but only some people may change it (an element rule of the collection) \u2014 the row changes it, so nothing is written for the row. Leave it out, or send the stored value unchanged (on a new record, its default); an element HIDDEN from the caller is never named this way: it answers unknown_element, as a name the card does not have' }, { code: "externalId_required", means: "upsert mode with no source.externalId on the row" }, { code: "forbidden_card", means: "the caller's grants do not cover that card" }, { code: "forbidden_item", means: "an upsert matched an item the caller may not modify" }, { code: "formula_too_costly", means: "the row's calculations over a repeating group \u2014 its calculated columns and the totals that read the group \u2014 would need more work than one save allows, so nothing is written for the row; element (and column) name the costliest when the caller can read it. Send fewer entries per item, or ask the card's manager to simplify the formula" }, { code: "insufficient_scope", means: "the row removes a repeating group's entry whose file column holds files, and letting files go needs a key or connection with delete (`requiredScope`); nothing was written for it \u2014 send the entry again, or use a credential that has delete" }, { code: "internal", means: "an unexpected server error on this row; the row was not written" }, { code: "invalid_tag_ids", means: "tags is not a list of tag names, paths or ids, tagIds is not a list of tag ids, or the row sends both" }, { code: "item_locked", means: "the record's card has locked it (record.lock in the schema): an upsert row that would change it \u2014 an element value, its tags \u2014 or an attachment added to or removed from it, is refused and nothing is written (as PUT refuses); a row that changes nothing is skipped, never refused. A lock that names the elements it covers (record.lock.covers) refuses only a row that changes one of them, and leaves the other elements and the tags writable; a follow-up (record.lock.followUps) takes one value while blank and is locked once filled; such a refusal names the element (`element`). A manager's unlock reopens it, and the write that lands closes it again. A dry run refuses what its commit will: a row repeating a record an earlier row of the request creates, or one whose unlock an earlier row spends, is judged against that record as the commit will meet it" }, { code: "item_too_large", means: "the row would leave the item holding more than limits.itemBytes (8 MB) of element values, so nothing is written for the row; limit, size and element (the largest element the caller can change) say how far. An item already past it may always be saved smaller or unchanged. Send fewer entries or shorter text per item" }, { code: "lookup_filtered_out", means: `the element is a strict lookup and the record is outside its filter or its follow (the collection schema gives filter, strict and follow); itemIds names the refused ids, and reason is "follow" when the follow refused them \u2014 choose a record the filter offers (list them with the filter in ?q=) whose followed element holds what the row's own from element holds. A record the item already holds saves, unless the row changes the from element and that record no longer matches: change both together` }, { code: "lookup_not_found", means: "a plain 24-hex id is not a readable item of this collection" }, { code: "plan_limit", means: `the row would take the collection's owner past a limit of their plan (meter: items, storage, rules, people, forms or submissions; limit is the limit that applies), so nothing is written for the row and the rows before it stand. used, plan and lifts are added only when the caller is the collection's owner; anyone else is told to ask the owner. Reading, editing, exporting and deleting are never refused for a plan; the same 409 answers every other door that adds (docs/SCHEMA.md "Plan limits")` }, { code: "private_tag_not_allowed", means: "a tags entry is a private tag: only its owner sees it and it is never on an item, so a row carries collection tags only" }, { code: "ref_unresolved", means: "a $ref matched no readable item, or its target row failed earlier in the request" }, { code: "ref_wrong_card", means: "the reference resolves to an item whose card the element does not accept" }, { code: "restricted_tag", means: "the row adds, or takes off, a restricted tag, and only managers of the collection it belongs to may; a restricted tag the list leaves out is kept, not refused" }, { code: "rule_owned_tag", means: "a tag a strict rule applies, and only the rule \u2014 a row cannot add it by hand" }, { code: "session_required", means: "only a person signed in to keepr may make this change, never an API key or an assistant: the row adds or takes off a restricted tag (those decide who can see what; a restricted tag the list leaves out is kept), or sets or changes the account link on a card a group built from records reads, changes a field such a group's rule reads on a linked record so that its person could join, or changes a field such a rule reads through this record (a looked-up record's name, a record a total counts); only a signed-in person may \u2014 an API key or assistant cannot (re-sending the stored values is fine)" }, { code: "setup_required", means: "the row would add a record to a card of a bundle whose required setup is not finished yet, so nothing is written for the row and the rest go on; package (key and name) names the bundle, collectionId the collection it was installed in, and canFinish whether the caller manages it. A manager finishes the setup, or skips its required steps, in keepr; an update of a record already there, an example's included, is never refused (docs/schema/discover-packages.md#a-bundles-setup-hold)" }, { code: "source_invalid", means: "the effective source is malformed \u2014 most often an externalId with no system in effect" }, { code: "stale", means: "somebody changed the item's tags while the row was being written, twice; nothing was written for it \u2014 send the row again" }, { code: "too_many_tags", means: "the row would give the item more than 50 tags" }, { code: "unknown_tag", means: "a tags or tagIds entry is not a tag this item can carry: a name or path that names no tag of this collection or the collection above it that the caller can read, or an id that is not one (one answer for every reason \u2014 missing, deleted, private, another collection's). keepr never creates a tag on a write" }] }, auth: { scopes: { read: "GET, HEAD, OPTIONS", write: "creating and changing items, attachments and ingest \u2014 every other method except the card surface", cards: "creating and changing cards, element sets and card layouts (never delete of a collection)", delete: "deleting, beside write or cards: every DELETE that removes something, bulk op delete and reject, intake-review reject, a replace-mode write carrying elements (PUT /api/items/{id}, bulk update rows, ingest upsert \u2014 whenever the effective merge is false), and a collection PUT that drops a card from cards[] \u2014 off by default, and never implied" } } };
+var contract_snapshot_files_default = { version: "1e872fce892f", writeContract: { maxBatch: 200 }, errorCodes: { shape: [{ code: "attachment_in_use", means: "409 on DELETE /api/items/{id}/attachments/{aid}: the attachment is the value of a file element (element names it), or of a file column of one entry of a repeating group (element names the group, with column and entryId) \u2014 clear or replace the value with an item write instead (an entry: its own door, or remove the entry); never met by a row" }, { code: "attachments_disabled", means: "a new or changed file value while the collection's attachments are switched off (the stored value, unchanged, still saves) \u2014 or a row that removes a repeating group's entry holding a file then (its files would go with it)" }, { code: "confirmations_not_settable", means: "a value for a confirmations element: keepr keeps that count from the people who confirmed \u2014 leave it out (the stored count re-sent unchanged is fine), and confirm with POST /api/items/{id}/confirmations/{element}" }, { code: "driven_element", means: "the element is system-owned; its value is computed, never sent" }, { code: "file_already_used", means: "the same file named twice under one element, or a file another element of the item already holds" }, { code: "file_not_found", means: "an id under a file element that is not a file this write may use: unknown, deleted, someone else's, or on another item (one answer for every reason)" }, { code: "file_not_settable", means: "a file element's value is set by a person (the item form) or keepr_attach_file, never by an import row, a bulk edit or an automation: only the stored value, unchanged, may ride along \u2014 a new value, another one, or a blank on a stored file is refused" }, { code: "file_too_large", means: "the file is larger than its effective per-file cap: the element's maxSizeMb, lowered to the collection's per-file cap where that is smaller (limitMb carries the cap met; the schema read gives both)" }, { code: "file_wrong_kind", means: 'the element takes photos only (accept: "image") and the file is not one keepr could read as a photo \u2014 a PDF never is' }, { code: "invalid_choice", means: "not one of the element's choice values" }, { code: "invalid_color", means: 'not a color keepr reads: a hex with its # ("#1f6feb", "#abc"), rgb(r, g, b) with whole numbers 0\u2013255, or one of the 22 choice color names; a translucent color is refused too' }, { code: "invalid_currency", means: `not an ISO 4217 code keepr knows, a symbol that names several currencies ("kr"), or outside the element's currencies` }, { code: "invalid_email", means: "not local@domain.tld, or over 254 characters" }, { code: "invalid_entry", means: `an entry of a repeating group is not one: not an object, a key an entry does not take (an entry is { "id"?, "elements": { \u2026 } } or { "id"?, "section": "<title>" } \u2014 a column's value goes under "elements"), its id twice in the list, a section heading on a group without them or with columns beside it, or an entry made a heading (or a heading an entry); position and entryId name it` }, { code: "invalid_entry_op", means: `an entry operation (KPR-677: add, update, remove or move ONE entry of a repeating group \u2014 the itemEntry* endpoints, a bulk row's "entries") is malformed: an unknown op or key, no entryId on update/remove/move, "elements" beside "section", an update with nothing to change, a position that is not a whole number from 1 or is past the end, the same group under "elements" and "entries", entries on a new row, or an entryId in a bulk patch (an entry id belongs to one item: over a selection only "add")` }, { code: "invalid_location", means: "neither an address nor a coordinate pair, or the half the element's accept setting forbids" }, { code: "invalid_lookup", means: "not a 24-hex id or a $ref, or an array on a single-valued element (on every write path; the stored list re-sent unchanged saves)" }, { code: "invalid_phone", means: "unparseable, or impossible in the numbering plan of the element's country" }, { code: "invalid_unit", means: "not a unit of that measurement's measure (or of any of its measures), nor one of its own units, or outside the element's allowlist" }, { code: "invalid_url", means: "not a link keepr stores: a scheme off its list (http, https, mailto, tel, sms, geo, facetime, spotify, zoommtg, msteams, slack), a space inside, or neither a link nor a host" }, { code: "pattern", means: "a short text that does not fit the element's pattern (the collection schema gives it); the message is the element author's own sentence" }, { code: "range", means: "outside a declared bound \u2014 a rating past max, a number past min/max, a date outside its bounds or on a disallowed weekday" }, { code: "repeating_group_not_settable", means: `a value for a repeating group on a path that does not write entries (a rule, multi add, quick add) \u2014 leave it out, or send "" or null; items, bulk, ingest and a public form's submit write entries, and a rule's create-item may copy the trigger item's entries into a group of the new item with the whole value "{{trigger.<group>}}"` }, { code: "required", means: "a required element was empty or missing" }, { code: "sequence_element", means: "the element is numbered by the server (options.sequence); its value cannot be written \u2014 refused in strict mode, dropped otherwise" }, { code: "too_few_entries", means: "a repeating group holds fewer entries than its minEntries (min and count carry both; section headings do not count)" }, { code: "too_long", means: "longer than the element allows (limit carries it): the element's own maxLength, else 255 characters for a short text, 20,000 long (50,000 extended), 100,000 rich (250,000 extended), 2,048 for a url" }, { code: "too_many_dates", means: "no longer produced: every new list for a date is refused (type) since a date holds one value. It meant more than 1,000 distinct entries in a date or date-time list (limit carries it), and an automation run row written before may still carry it" }, { code: "too_many_entries", means: "a repeating group's list is longer than its maxEntries (max and count carry both; section headings count); an entry operation's add that would make it so; or an item lookup's or user element's list (a group column's too) holds more distinct ids than limits.referencesPerElement and more than the item holds now (max and count, each id counted once)" }, { code: "too_many_files", means: "more files than a file element holds (limit carries it: 20)" }, { code: "type", means: "the value does not coerce to the element's data type" }, { code: "unknown_element", means: "no element of that name on the card (strict mode only; non-strict drops the key)" }, { code: "unknown_entry", means: `an entry's "id" is not one this item's group holds \u2014 keepr issues entry ids: leave "id" out to add a new entry, or read the item for the ids it holds` }, { code: "user_not_found", means: "no existing, active account with that id" }, { code: "value_not_allowed_next", means: "a move the choice's status flow (the schema's flow) does not allow: a new record starts only at a start value, a value moves only to what may follow it, a manager's move needs a manager, and a value is never cleared; allowed lists what this writer may move to, reason says which (start, not_next, manager, clear)" }], row: [{ code: "account_already_linked", means: "another item of this collection already links that account" }, { code: "account_link_needs_access", means: "the row sets or changes the account link on a card a group built from records reads, changes a field such a group's rule reads on a linked record so that its person could join, or changes a field such a rule reads through this record (a looked-up record's name, a record a total counts), and the caller lacks, across the collection, the access that group gives \u2014 a manager makes the change" }, { code: "ambiguous_tag", means: "a tags name could be more than one tag; candidates lists each one's tagId and path \u2014 send the path or the id" }, { code: "attestation_required", means: "the record's card requires a signature on every change (record.attest in the schema) and the upsert row would change it without one: no X-Attestation header, an expired one, another person's, or one minted for another card or collection \u2014 nothing is written (as PUT answers 428). A person signed in to keepr signs (POST /api/auth/attest); an API key or an assistant cannot, so ask the person to make the change in keepr. A row that changes nothing is skipped, never refused" }, { code: "card_in_sub_collection", means: "hint.code on a card_not_allowed row: the card belongs to a sub-collection (hint.collection_id, hint.name) \u2014 ingest the row there" }, { code: "card_mismatch", means: "an upsert matched an item of a different card; card cannot change on upsert" }, { code: "card_not_allowed", means: "the card exists but is not writable in this collection" }, { code: "card_unknown", means: "no card definition with that key or id" }, { code: "duplicate", means: "create mode, and that (system, externalId) pair already exists \u2014 switch to upsert" }, { code: "duplicate_value", means: 'another item of the card already holds this value of a unique element (text and email compared ignoring case); itemId and title name it when you can read it \u2014 use mode "upsert" keyed on the element to re-run an import' }, { code: "element_read_only", means: 'reason "grant": the element is shown to the caller but only some people may change it (an element rule of the collection) \u2014 the row changes it, so nothing is written for the row. Leave it out, or send the stored value unchanged (on a new record, its default); an element HIDDEN from the caller is never named this way: it answers unknown_element, as a name the card does not have' }, { code: "externalId_required", means: "upsert mode with no source.externalId on the row" }, { code: "forbidden_card", means: "the caller's grants do not cover that card" }, { code: "forbidden_item", means: "an upsert matched an item the caller may not modify" }, { code: "formula_too_costly", means: "the row's calculations over a repeating group \u2014 its calculated columns and the totals that read the group \u2014 would need more work than one save allows, so nothing is written for the row; element (and column) name the costliest when the caller can read it. Send fewer entries per item, or ask the card's manager to simplify the formula" }, { code: "insufficient_scope", means: "the row removes a repeating group's entry whose file column holds files, and letting files go needs a key or connection with delete (`requiredScope`); nothing was written for it \u2014 send the entry again, or use a credential that has delete" }, { code: "internal", means: "an unexpected server error on this row; the row was not written" }, { code: "invalid_tag_ids", means: "tags is not a list of tag names, paths or ids, tagIds is not a list of tag ids, or the row sends both" }, { code: "item_locked", means: "the record's card has locked it (record.lock in the schema): an upsert row that would change it \u2014 an element value, its tags \u2014 or an attachment added to or removed from it, is refused and nothing is written (as PUT refuses); a row that changes nothing is skipped, never refused. A lock that names the elements it covers (record.lock.covers) refuses only a row that changes one of them, and leaves the other elements and the tags writable; a follow-up (record.lock.followUps) takes one value while blank and is locked once filled; such a refusal names the element (`element`). A manager's unlock reopens it, and the write that lands closes it again. A dry run refuses what its commit will: a row repeating a record an earlier row of the request creates, or one whose unlock an earlier row spends, is judged against that record as the commit will meet it" }, { code: "item_too_large", means: "the row would leave the item holding more than limits.itemBytes (8 MB) of element values, so nothing is written for the row; limit, size and element (the largest element the caller can change) say how far. An item already past it may always be saved smaller or unchanged. Send fewer entries or shorter text per item" }, { code: "lookup_filtered_out", means: `the element is a strict lookup and the record is outside its filter or its follow (the collection schema gives filter, strict and follow); itemIds names the refused ids, and reason is "follow" when the follow refused them \u2014 choose a record the filter offers (list them with the filter in ?q=) whose followed element holds what the row's own from element holds. A record the item already holds saves, unless the row changes the from element and that record no longer matches: change both together` }, { code: "lookup_not_found", means: "a plain 24-hex id is not a readable item of this collection" }, { code: "plan_limit", means: `the row would take the collection's owner past a limit of their plan (meter: items, storage, rules, people, forms or submissions; limit is the limit that applies), so nothing is written for the row and the rows before it stand. used, plan and lifts are added only when the caller is the collection's owner; anyone else is told to ask the owner. Reading, editing, exporting and deleting are never refused for a plan; the same 409 answers every other door that adds (docs/SCHEMA.md "Plan limits")` }, { code: "private_tag_not_allowed", means: "a tags entry is a private tag: only its owner sees it and it is never on an item, so a row carries collection tags only" }, { code: "ref_unresolved", means: "a $ref matched no readable item, or its target row failed earlier in the request" }, { code: "ref_wrong_card", means: "the reference resolves to an item whose card the element does not accept" }, { code: "restricted_tag", means: "the row adds, or takes off, a restricted tag, and only managers of the collection it belongs to may; a restricted tag the list leaves out is kept, not refused" }, { code: "rule_owned_tag", means: "a tag a strict rule applies, and only the rule \u2014 a row cannot add it by hand" }, { code: "session_required", means: "only a person signed in to keepr may make this change, never an API key or an assistant: the row adds or takes off a restricted tag (those decide who can see what; a restricted tag the list leaves out is kept), or sets or changes the account link on a card a group built from records reads, changes a field such a group's rule reads on a linked record so that its person could join, or changes a field such a rule reads through this record (a looked-up record's name, a record a total counts); only a signed-in person may \u2014 an API key or assistant cannot (re-sending the stored values is fine)" }, { code: "setup_required", means: "the row would add a record to a card of a bundle whose required setup is not finished yet, so nothing is written for the row and the rest go on; package (key and name) names the bundle, collectionId the collection it was installed in, and canFinish whether the caller manages it. A manager finishes the setup, or skips its required steps, in keepr; an update of a record already there, an example's included, is never refused (docs/schema/discover-packages.md#a-bundles-setup-hold)" }, { code: "source_invalid", means: "the effective source is malformed \u2014 most often an externalId with no system in effect" }, { code: "stale", means: "somebody changed the item's tags while the row was being written, twice; nothing was written for it \u2014 send the row again" }, { code: "too_many_tags", means: "the row would give the item more than 50 tags" }, { code: "unknown_tag", means: "a tags or tagIds entry is not a tag this item can carry: a name or path that names no tag of this collection or the collection above it that the caller can read, or an id that is not one (one answer for every reason \u2014 missing, deleted, private, another collection's). keepr never creates a tag on a write" }] }, auth: { scopes: { read: "GET, HEAD, OPTIONS", write: "creating and changing items, attachments and ingest \u2014 every other method except the card surface", cards: "creating and changing cards, element sets and card layouts (never delete of a collection)", delete: "deleting, beside write or cards: every DELETE that removes something, bulk op delete and reject, intake-review reject, a replace-mode write carrying elements (PUT /api/items/{id}, bulk update rows, ingest upsert \u2014 whenever the effective merge is false), and a collection PUT that drops a card from cards[] \u2014 off by default, and never implied" } } };
 
 // dist/src/contract.js
 var SNAPSHOT = contract_snapshot_files_default;
@@ -1329,9 +1318,6 @@ var CONTRACT_FLOOR = [
   { path: "endpoints.blueprintPreview", why: "new cards are checked by POST \u2026/blueprints/preview" },
   { path: "endpoints.blueprintApply", why: "new cards are created by POST \u2026/blueprints/apply" },
   { path: "imports.importId", why: "every ingest batch carries an importId" },
-  // Not dryRun.wouldCreate any more (KPR-2161): the connector names a dry run's
-  // earlier calls by runId and carries no rows, so keeping wouldCreate here would
-  // refuse every connector the day the API retires it.
   { path: "dryRun.priorRuns", why: "a dry run split across batches names its earlier calls in priorRuns" }
 ];
 var REFETCH_COOLDOWN_MS = 6e4;
@@ -1343,18 +1329,10 @@ var ContractCache = class {
   body = SNAPSHOT;
   source = "snapshot";
   codeMeaning = /* @__PURE__ */ new Map();
-  /**
-   * A SEPARATE index from codeMeaning, keyed by carrier and code: a code can
-   * mean one thing as an import row's and another as a request's (`too_long`),
-   * and the P5 review's rule is one code, one meaning per place it is read.
-   */
   requestMeaning = /* @__PURE__ */ new Map();
   elementTypes = /* @__PURE__ */ new Map();
   lastFetchAttempt = 0;
-  /** The version we last went chasing. A NEW unknown version always earns a
-   *  fetch; seeing the SAME unknown version again does not. */
   chasing = null;
-  /** Set when a refetch still disagreed — our reading is wrong, not the server's. */
   mismatchLatched = false;
   constructor(http) {
     this.http = http;
@@ -1363,11 +1341,6 @@ var ContractCache = class {
   get version() {
     return this.body.version;
   }
-  /**
-   * The contract as held: the live one, else the build-time snapshot. For a
-   * reader that parses a block of its own (src/enforced.ts, KPR-265) and
-   * must not grow this class, which the files-only bundle also carries.
-   */
   get document() {
     return this.body;
   }
@@ -1377,24 +1350,11 @@ var ContractCache = class {
   get maxBatch() {
     return this.body.writeContract?.maxBatch ?? 200;
   }
-  /**
-   * One unauthenticated GET at boot. Never throws — a mute server is worse.
-   * A cache that is already live and was fetched inside the cooldown is left
-   * alone: the remote transport shares ONE cache across every credential
-   * (src/remote.ts), and a fetch per new session would be a fetch per
-   * connector for the same document.
-   */
   async load() {
     if (this.isLive && Date.now() - this.lastFetchAttempt < REFETCH_COOLDOWN_MS)
       return;
     await this.refetch();
   }
-  /**
-   * Called with the contractVersion that rode in on a schema response. A
-   * mismatch is re-fetched ONCE and awaited: the schema in hand may name
-   * element types the stale copy cannot explain, and returning it
-   * un-annotated is worse than three seconds.
-   */
   async noteVersionSeen(seen) {
     if (!seen || seen === this.body.version || this.mismatchLatched)
       return;
@@ -1445,24 +1405,11 @@ var ContractCache = class {
       }
     }
   }
-  /** The deployment's own sentence for an error code. */
   meaningOf(code) {
     if (!code)
       return null;
     return this.codeMeaning.get(code) ?? null;
   }
-  /**
-   * The deployment's sentence for a code a whole REQUEST was refused with, as
-   * it is met (`carriedBy`: `code`, `reason`, `problems` or `slot`); null when
-   * the contract serves none (the build-time snapshot, an older deployment).
-   * Never read through meaningOf, which explains an import row's code.
-   *
-   * `family` is the family of endpoint that answered, when the caller knows it
-   * (`charts`). A code that is also an import row's code is said only to a
-   * caller that names its family, or when every route can give it (see
-   * ANY_ROUTE_FAMILIES): without that, a refused item write that says
-   * `too_long` would be told about a chart.
-   */
   requestMeaningOf(code, carriedBy, family) {
     if (!code)
       return null;
@@ -1473,16 +1420,9 @@ var ContractCache = class {
       return null;
     return hit.means;
   }
-  /**
-   * An entry of problems[] in a blueprint or a setup preview: carried as
-   * `problems` when the code is only met there, else as the request's own
-   * `code` (invalid_options, span_too_narrow: "in a blueprint it is also an
-   * entry of problems[]").
-   */
   problemMeaningOf(code) {
     return this.requestMeaningOf(code, "problems") ?? this.requestMeaningOf(code, "code");
   }
-  /** What to send for a data type, in the deployment's words. */
   formOf(dataType) {
     return this.elementTypes.get(dataType) ?? null;
   }
@@ -1492,16 +1432,6 @@ var ContractCache = class {
   knownTypeNames() {
     return [...this.elementTypes.keys()].sort();
   }
-  /**
-   * Does this deployment mint a scope of that name? A deployment older than
-   * the `cards` scope documents only read and write, and against it a write
-   * key still changes cards — the client must not refuse what the server
-   * would allow.
-   */
-  /**
-   * What a LIVE contract lacks of CONTRACT_FLOOR, as sentences. Empty for the
-   * build-time snapshot: an unreachable contract never refuses a request.
-   */
   belowFloor() {
     if (!this.isLive)
       return [];
@@ -1513,88 +1443,44 @@ var ContractCache = class {
       return !at;
     }).map((f) => `${f.path} (${f.why})`);
   }
-  /** The refusal for a keepr below the floor, or null. Nothing has been sent when it is given. */
   floorRefusal() {
     const missing = this.belowFloor();
     if (!missing.length)
       return null;
     return `This keepr is older than this connector supports: its contract lacks ${missing.join("; ")}. Nothing was sent. Update the keepr API this connector talks to (a local API needs the latest main), or install the keepr connector version that matches it.`;
   }
-  /**
-   * Whether the deployment documents an endpoint by its contract name — e.g.
-   * `blueprintPreview`. The build-time snapshot says yes for everything this
-   * build knows, so an unreachable contract never downgrades a request.
-   */
   hasEndpoint(name) {
     const endpoints = this.body.endpoints;
     return Boolean(endpoints && typeof endpoints === "object" && name in endpoints);
   }
-  /**
-   * Whether this deployment has reading layouts (KPR-2528): it serves their
-   * limits (`limits.endpoints.readingLayouts`). An older one refuses
-   * `kind=reading` on a layouts read, so it is not asked (KPR-2530).
-   */
   get takesReadingLayouts() {
     const endpoints = this.body.limits?.endpoints;
     return Boolean(endpoints && typeof endpoints === "object" && "readingLayouts" in endpoints);
   }
-  /**
-   * Whether this deployment has switched repeating groups OFF (the contract's
-   * `features.repeatingGroups`, KPR-755): a card change that adds one is then
-   * refused (repeating_groups_off). Only an explicit `false` is off — a
-   * deployment older than the `features` block says nothing, and a client
-   * must not refuse what that server would allow.
-   */
   get repeatingGroupsOff() {
     return this.body.features?.repeatingGroups === false;
   }
-  /**
-   * Whether keepr mints and spends the card, element set and setup preview
-   * tokens itself (the contract's `previews`, KPR-2184), which is what the
-   * card and setup tools apply by since KPR-2185. A gate, not CONTRACT_FLOOR:
-   * the floor would refuse keepr_ingest too, against a keepr it works with.
-   * An older keepr STORES a `previewToken` a card PATCH carries, so nothing
-   * sends one unless this says yes (src/previewTokens.ts). The build-time
-   * snapshot has it: an unreachable contract does not stop a proposal, and
-   * the preview's own answer (a token or none) settles it.
-   */
   get takesPreviewTokens() {
     return Boolean(this.body.previews);
   }
-  /** Whether the deployment takes a SETUP of existing cards (the contract's `setups`, KPR-190). */
   get takesSetup() {
     return Boolean(this.body.setups);
   }
-  /** Whether a setup may change the charts and dashboards a collection has (`setups.charts`, KPR-215). */
   get takesSetupChartChanges() {
     return Boolean(this.body.setups?.charts);
   }
-  /** Whether a setup may add and change a card's related lists (`setups.relatedLists`, KPR-721). */
   get takesSetupRelatedLists() {
     return Boolean(this.body.setups?.relatedLists);
   }
-  /** Whether a setup's saved filter may open as a Gantt (`setups.gantt`, KPR-2315). */
   get takesSetupGantt() {
     return Boolean(this.body.setups?.gantt);
   }
-  /** Whether a setup may carry automations and notifications (`setups.rules`, KPR-191). */
   get takesSetupRules() {
     return Boolean(this.body.setups?.rules);
   }
-  /**
-   * Whether an ingest row takes `tags` by name, path or id (tags T8). An
-   * older deployment answered a row carrying tags `tags_retired` (T1) or
-   * knew nothing of them, so rows carry `tags` only when this says so.
-   */
   get takesTagNames() {
     return Boolean(this.body.tags?.tags);
   }
-  /**
-   * A currency's ISO 4217 minor-unit exponent (USD 2, JPY 0, BHD 3), from
-   * the deployment's own registry (`currencies.exponents`), or null when it
-   * names none. Never from Intl: Node's ICU disagrees with ISO for 16 codes
-   * keepr knows, and a wrong exponent misreads every amount by a power of ten.
-   */
   currencyExponent(code) {
     if (!code)
       return null;
@@ -1602,12 +1488,6 @@ var ContractCache = class {
     const value = table && Object.prototype.hasOwnProperty.call(table, code) ? table[code] : void 0;
     return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 6 ? value : null;
   }
-  /**
-   * A two-part unit's parts and how many of the second make one of the
-   * first (`ft-in` → { parts: ['ft', 'in'], minorPerMajor: 12 },
-   * `units.twoPart`), or null for any other unit — or a deployment that
-   * does not say.
-   */
   twoPartOf(unit) {
     if (!unit)
       return null;
@@ -1621,11 +1501,9 @@ var ContractCache = class {
       return null;
     return { parts: [parts[0], parts[1]], minorPerMajor: per };
   }
-  /** The unit a number in `unit` is a number of: a two-part unit's first part (a value in `ft-in` is a decimal of ft), else the unit itself. */
   unitShownAs(unit) {
     return this.twoPartOf(unit)?.parts[0] ?? unit;
   }
-  /** How a unit is written for a reader: its symbol where it is not its id (`C` → °C, `m3` → m³, `units.symbols`), else the id. */
   unitSymbol(unit) {
     const table = this.body.units?.symbols;
     const symbol = table && Object.prototype.hasOwnProperty.call(table, unit) ? table[unit] : void 0;
@@ -1635,12 +1513,6 @@ var ContractCache = class {
     const scopes = this.body.auth?.scopes;
     return Boolean(scopes && typeof scopes === "object" && name in scopes);
   }
-  /**
-   * A build-quality signal, not an instruction to the model. keepr.py had to
-   * say "go run contract --check" because it could not fix itself; by the time
-   * this fires the live contract has ALREADY explained the code correctly.
-   * So it means "keepr-mcp is behind the deployment", which is our problem.
-   */
   stalenessNote(codesSeen) {
     const unknown = codesSeen.filter((c) => c && !this.codeMeaning.has(c));
     if (!unknown.length)
@@ -1675,7 +1547,6 @@ function candidateOf(raw) {
     cardId: typeof k.cardId === "string" && /^[0-9a-fA-F]{24}$/.test(k.cardId) ? k.cardId : null,
     name: t(k.name),
     ...str(k.element) ? { element: t(k.element) } : {},
-    // The kind only beside a qualifier, and only one keepr names (KPR-286).
     ...str(k.qualifier) ? { qualifier: t(k.qualifier), ...isQualifierKind(k.qualifierKind) ? { qualifierKind: k.qualifierKind } : {} } : {}
   }));
   return {
@@ -1697,7 +1568,6 @@ function elementRefusalOf(body) {
     code,
     field: str(b.field) ? t(b.field, 120) : str(b.path) && b.code === "invalid_filter" ? t(b.path, 120) : null,
     element: str(b.element) ? t(b.element) : null,
-    // A chart's or a dashboard's `path` is the spec's ("filter"); the comparison's own path rides as `conditionPath`.
     path: b.code === "invalid_filter" ? str(b.conditionPath) ? t(b.conditionPath, 200) : null : str(b.path) ? t(b.path, 200) : null,
     choiceKey: str(b.choiceKey) ? t(b.choiceKey, 200) : null,
     reference: b.reference === true,
@@ -1891,7 +1761,6 @@ function elementRefusalData(r) {
     ...r.code === "ambiguous_element" ? {
       candidates: r.candidates.map((c) => ({
         elementId: c.elementId,
-        // What to write: the id as KQL spells it at this place.
         write: replacementFor(r, c.elementId),
         label: c.label,
         name: c.name,
@@ -1966,7 +1835,6 @@ var RefusalBreaker = class {
   constructor(now = Date.now) {
     this.now = now;
   }
-  /** Record a refusal. Returns how many identical ones have been seen. */
   record(signature, status) {
     const t2 = this.now();
     const prev = this.seen.get(signature);
@@ -1977,7 +1845,6 @@ var RefusalBreaker = class {
     prev.count += 1;
     return prev.count;
   }
-  /** True when this exact call has already been refused identically LIMIT times. */
   isTripped(signature) {
     const prev = this.seen.get(signature);
     if (!prev)
@@ -1988,7 +1855,6 @@ var RefusalBreaker = class {
     }
     return prev.count >= LIMIT;
   }
-  /** A success means the condition changed; forget the history for this call. */
   clear(signature) {
     this.seen.delete(signature);
   }
@@ -2011,7 +1877,6 @@ var RunLedger = class {
   byRunId(runId) {
     return this.runs.find((r) => r.runId === runId) ?? null;
   }
-  /** Most recent first, so a bare externalId resolves to the newest import. */
   resolveExternalId(externalId, runId) {
     const pool = runId ? this.runs.filter((r) => r.runId === runId) : this.runs;
     for (const run2 of pool) {
@@ -2021,7 +1886,6 @@ var RunLedger = class {
     }
     return null;
   }
-  /** Every remembered run, most recent first. */
   all() {
     return [...this.runs];
   }
@@ -2037,14 +1901,12 @@ var RunLedger = class {
 var SCHEMA_TTL_MS = 3e4;
 var MAX_ENTRIES = 64;
 var SchemaCache = class {
-  /** The clock; a test sets it. */
   now = () => Date.now();
   entries = /* @__PURE__ */ new Map();
   generation = 0;
   get size() {
     return this.entries.size;
   }
-  /** Forget everything: a write went through, or the credential changed. */
   clear() {
     this.entries.clear();
     this.generation++;
@@ -2078,7 +1940,6 @@ var SchemaCache = class {
       this.entries.delete(collectionId);
     return res;
   }
-  /** The held body as a 200, copied so a caller that edits what it read edits nothing shared. */
   answer(e) {
     return { ok: true, status: 200, body: structuredClone(e.body), totalCount: null, rateLimit: null, requestId: e.requestId, nonJson: false, etag: e.etag };
   }
@@ -2091,7 +1952,6 @@ var MAX_OPEN = 20;
 var MAX_TOMBSTONES = 100;
 var ProposalStore = class {
   open = /* @__PURE__ */ new Map();
-  /** Tokens that expired, so a late apply hears "expired", not "unknown" (the review's F15). */
   gone = /* @__PURE__ */ new Map();
   bulk(spec) {
     return this.add({ kind: "bulk", ...spec });
@@ -2116,11 +1976,6 @@ var ProposalStore = class {
     this.open.set(proposal.token, proposal);
     return proposal;
   }
-  /**
-   * Spend a token. `kinds` names the proposals the caller applies: a token of
-   * another kind is answered `wrong_kind` and NOT spent, so the model can
-   * take it to the right tool (an install token sent to keepr_update_item).
-   */
   take(token, kinds) {
     this.sweep();
     const found = this.open.get(token);
@@ -2133,11 +1988,6 @@ var ProposalStore = class {
     this.open.delete(token);
     return { ok: true, proposal: found };
   }
-  /**
-   * The kind of a token this connection holds, without spending it: how
-   * keepr_apply_card and keepr_apply_setup point a bulk or install token at
-   * its own tool. Null for a token it does not hold (or one that expired).
-   */
   kindOf(token) {
     this.sweep();
     return this.open.get(token)?.kind ?? null;
@@ -2189,7 +2039,6 @@ function boundResult(result, limit = RESULT_LIMIT, target = RESULT_TARGET) {
   const make = (body, notes, structured) => ({
     content: [{ type: "text", text: [body, ...notes.length ? ["", ...notes] : []].join("\n") }, ...other],
     ...structured && result.structuredContent ? { structuredContent: result.structuredContent } : {},
-    // The structured copy is replaced, not dropped: a client that reads it still learns it was cut.
     ...!structured && result.structuredContent ? { structuredContent: { truncated: true, answerCharacters: was, note: "The structured copy of this answer was left out because the answer was too large." } } : {},
     ...result.isError ? { isError: true } : {}
   });
@@ -2243,7 +2092,7 @@ This is a transport problem between this server and the keepr API, not a keepr o
         if (ctx.credential === "key" && keyWords.keyRefused)
           result.content.push({ type: "text", text: keyWords.keyRefused });
       }
-      if (status >= 400 && status < 500 && status !== 429)
+      if (status >= 300 && status < 500 && status !== 429)
         ctx.breaker.record(signature, status);
     } else {
       ctx.breaker.clear(signature);
@@ -2285,7 +2134,7 @@ This is a bug in keepr-mcp, not something the user did.`)) : guard(def, ctx, arg
 
 // dist/src/server.js
 var SERVER_NAME = "keepr";
-var SERVER_VERSION = "0.99.1";
+var SERVER_VERSION = "0.99.6";
 var WEBSITE_URL = "https://keepr.cloud";
 var KQL_REFERENCE_URL = `${WEBSITE_URL}/docs/guides/finding-and-lists/kql-reference`;
 function brandIcons(publicUrl = process.env.KEEPR_PUBLIC_URL || "https://api.keepr.cloud") {
@@ -2328,86 +2177,37 @@ var KeeprContext = class {
   config;
   http;
   contract;
-  /** Replaced by restart(): a refusal learned as one account must not trip calls made as the next. */
   breaker = new RefusalBreaker();
-  /** Replaced by restart(): an ingest run's external ids belong to the account that wrote them. */
   ledger = new RunLedger();
-  /** Replaced by restart(): a card proposal belongs to the account that previewed it. */
   proposals = new ProposalStore();
-  /** Replaced by restart() (KPR-1619): a schema is what THIS credential may read, and the next account's must not be answered from it. */
   schemas = new SchemaCache();
   collections = [];
   collectionsLoaded = false;
   rosterLoadedAt = 0;
-  /**
-   * What is known about each scope: true (held), false (refused), or absent
-   * (not yet known). Filled whole from /api/user-info at startup when the
-   * deployment reports `auth.scopes`; otherwise one fact at a time from the
-   * refusals, which is the latch the first build had and is kept as the
-   * fallback for an older server.
-   */
   scopeFacts = /* @__PURE__ */ new Map();
-  /** The list exactly as /api/user-info reported it, or null when it did not. */
   scopesReported = null;
-  /** The server itself mentioned a `cards` scope — proof the deployment mints one even when the contract in hand is an old snapshot. */
   cardsScopeSeen = false;
-  /** The same, for `delete`. */
   deleteScopeSeen = false;
-  /** True when /api/user-info told us outright, rather than a write teaching us. */
   keyScopeKnownAtStartup = false;
   keyCollectionIds = null;
   startup = { reachable: false, keyValid: false, keyRefused: false, accountEmail: null, accountName: null, problem: null };
-  /**
-   * A tool's call came back 401 for a relayed credential (a key or an access
-   * token revoked or expired mid-context). The remote transport drops a
-   * context marked so, and the credential's next request starts afresh —
-   * one user-info call, then its 401 challenge — instead of answering tool
-   * errors under a dead credential for half an hour (KPE-003 review R2-2).
-   */
   credentialRefused = false;
-  /** Whether this copy is current, from GET /api/docs/clients; null when the deployment does not say. */
   updates = null;
-  /** The update notice rides on ONE tool result per context, then stays quiet. */
   updateNoticeGiven = false;
-  /**
-   * keepr_connect's connection (src/oauthLocal.ts). Stdio only: a context
-   * built from an environment has one, so it can connect when no key is set;
-   * a remote context (built from a Config) never does — its bearer arrived
-   * on the request and is the client's to manage.
-   */
   connection;
-  /**
-   * Built from an environment (stdio: one process, one key, read at start)
-   * or from a ready Config (remote: one context per bearer, src/remote.ts).
-   * The contract cache may be shared: it is the deployment's vocabulary, the
-   * same for every credential, and one anonymous fetch per version is enough
-   * for a whole process.
-   */
   constructor(envOrConfig = process.env, http, contract, connection) {
     this.config = isConfig(envOrConfig) ? envOrConfig : loadConfig(envOrConfig);
-    this.connection = connection !== void 0 ? connection : isConfig(envOrConfig) ? null : new LocalConnection({ baseUrl: this.config.baseUrl, credentialsFile: credentialsFileFor(envOrConfig) });
+    this.connection = connection !== void 0 ? connection : isConfig(envOrConfig) || this.config.urlRefused ? null : new LocalConnection({ baseUrl: this.config.baseUrl, credentialsFile: credentialsFileFor(envOrConfig) });
     const bearer = this.config.apiKey ? null : this.connection;
     this.http = http ?? new KeeprHttp(this.config.baseUrl, this.config.apiKey, void 0, void 0, clientHeader(SERVER_VERSION, this.config.channel), bearer);
     this.contract = contract ?? new ContractCache(this.http);
   }
-  /**
-   * What this server holds, in the words a person knows (KPR-256): `key`
-   * for a keepr API key (kpr_…), `connection` for everything else — an
-   * assistant connected through keepr's consent page (the connector's
-   * OAuth grant, keepr_connect's) holds no key, and telling it to "create
-   * a key" sends the person to the wrong page.
-   */
   get credential() {
     return this.config.apiKey?.startsWith("kpr_") ? "key" : "connection";
   }
-  /** Requests go out on keepr_connect's connection rather than a key. */
   get usesConnection() {
     return !this.config.apiKey && Boolean(this.connection);
   }
-  /**
-   * Forget what startup learned and learn it again — after keepr_connect or
-   * keepr_disconnect changed who this server acts as.
-   */
   async restart() {
     this.startup = { reachable: false, keyValid: false, keyRefused: false, accountEmail: null, accountName: null, problem: null };
     this.scopeFacts.clear();
@@ -2425,11 +2225,6 @@ var KeeprContext = class {
     this.schemas = new SchemaCache();
     await this.start();
   }
-  /**
-   * A 401 mid-session on a connection: http.ts already tried one refresh,
-   * so the grant is gone. Every later call refuses with the reconnect
-   * sentence instead of each tool's own 401 ("create a new key").
-   */
   noteConnectionLost() {
     if (this.connection?.busyElsewhere) {
       return "keepr is renewing this connection in another window right now. Try the same call again in a moment.";
@@ -2439,13 +2234,12 @@ var KeeprContext = class {
     this.startup.problem = sentence;
     return sentence;
   }
-  /**
-   * Three independent steps, each degrading on its own. The server NEVER
-   * fails to start: a server that refuses `initialize` gives the model
-   * nothing to read, and "keepr is unreachable" is the single most important
-   * thing it could have said.
-   */
   async start() {
+    if (this.config.urlRefused && this.config.keyProblem) {
+      this.startup.reachable = true;
+      this.startup.problem = this.config.keyProblem;
+      return;
+    }
     await this.contract.load();
     this.startup.reachable = this.contract.isLive;
     if (this.startup.reachable && !this.filesOnly) {
@@ -2504,29 +2298,14 @@ var KeeprContext = class {
       const cardRole = ["owner", "manage"].includes(label);
       const row = {
         id: String(c._id ?? c.id ?? ""),
-        // A collection's name is its owner's text, and every tool says it:
-        // cleaned to one line here, where keepr's JSON becomes a row, so no
-        // tool can forge a line from it (KPR-238 P5 re-check, R1). Nothing
-        // is sent to keepr by name — a row goes by its id.
         name: cleanText(String(c.name ?? ""), COLLECTION_NAME_MAX),
         access: label,
         writable: writable && !archived,
         cardRole,
-        // Two gates, and the second is the key's, not the role's: an
-        // owner's key minted without Can change cards still cannot.
         canCreateCards: cardRole && !archived && this.hasScope("cards") !== false,
         archived,
-        // keepr is strict (attachmentUtils: `allowAttachments === true` or attachments are
-        // off; docs/schema/canonical-collection.md: absent = off). GET /api/collections
-        // therefore leaves the field out for a collection attachments were never turned
-        // on for, so null ("unknown") would send an upload keepr is certain to 403.
-        // Not a gate for an older keepr: strict since attachments shipped, before this
-        // connector existed (lesson mcp-contract-floor-no-compat-gates).
         allowAttachments: c.allowAttachments === true,
         kind: collectionKind(c),
-        // A sub-collection names its parent: cards defined there are
-        // usable here, and a record of one of this collection's own
-        // cards is written HERE, not to the parent.
         parent: c.parent && typeof c.parent === "object" ? { id: String(c.parent._id ?? ""), name: cleanText(String(c.parent.name ?? ""), COLLECTION_NAME_MAX) } : null
       };
       const noun = this.credential;
@@ -2551,23 +2330,12 @@ var KeeprContext = class {
   get hasCollections() {
     return this.collectionsLoaded;
   }
-  /**
-   * Resolve a collection by id, then exact name, then unique
-   * case-insensitive substring. Ambiguity is an ERROR listing the candidates
-   * — never a guess, because guessing writes the user's data into the wrong
-   * workspace and nothing downstream can detect that.
-   */
   async resolveCollection(ref) {
     let r = this.matchCollection(ref);
     if (!r.ok && r.miss && await this.reloadIfStale())
       r = this.matchCollection(ref);
     return r.ok ? r : { ok: false, message: r.message };
   }
-  /**
-   * Re-read the roster unless it was read within ROSTER_RELOAD_THROTTLE_MS.
-   * The throttle keeps a model that retries a wrong name from hitting
-   * /api/collections on every call. True when it reloaded.
-   */
   async reloadIfStale(now = Date.now()) {
     if (this.rosterLoadedAt !== 0 && now - this.rosterLoadedAt < ROSTER_RELOAD_THROTTLE_MS)
       return false;
@@ -2602,28 +2370,13 @@ var KeeprContext = class {
     const list = rows.map((c) => `${quoted(c.name, COLLECTION_NAME_MAX)} (${c.id})`).join(", ");
     return `${quoted(needle)} matches ${rows.length} collections: ${list}. Ask the user which one \u2014 do not pick.`;
   }
-  /** The write latch, as the first build named it: read from the scope facts. */
   get keyScope() {
     const w = this.scopeFacts.get("write");
     return w === true ? "write" : w === false ? "read" : "unknown";
   }
-  /**
-   * A collection's schema, held up to 30 s per credential and revalidated by
-   * ETag past that (src/schemaCache.ts). The answer has the shape of
-   * ctx.http.request, so a call site swaps one line. `fresh` bypasses the
-   * hold: keepr_schema, whose job is to show the schema as it is now.
-   */
   schemaFor(collectionId, opts = {}) {
     return this.schemas.get(this.http, collectionId, opts);
   }
-  /**
-   * Does this key hold a scope? true / false / null for "not known yet".
-   *
-   * `cards` on a deployment whose contract does not document a cards scope
-   * is the old rule — write authorised card changes — so it follows write
-   * there. A build that refused card changes to every key against an older
-   * server would be wrong in the direction that helps nobody.
-   */
   hasScope(scope) {
     if (scope === "cards" && !this.cardsScopeExists())
       return this.hasScope("write");
@@ -2636,15 +2389,9 @@ var KeeprContext = class {
       return true;
     return null;
   }
-  /** The scopes this key is known to hold, for reporting. */
   knownScopes() {
     return SCOPE_NAMES.filter((s) => (s !== "delete" || this.deleteScopeExists()) && this.hasScope(s) === true);
   }
-  /**
-   * Learn from a response to a call that needed `needed`. A success proves
-   * the scope; a 403 insufficient_scope disproves one — the one the server
-   * names in `requiredScope` when it does, else the one that was needed.
-   */
   noteWriteAttempt(res, needed = "write") {
     this.schemas.clear();
     if (res.ok) {
@@ -2663,20 +2410,12 @@ var KeeprContext = class {
     if (named === null && refused === "cards" && !this.cardsScopeExists())
       this.scopeFacts.set("write", false);
   }
-  /** Does the deployment mint a `cards` scope at all? The contract says, or the server has said. */
   cardsScopeExists() {
     return this.cardsScopeSeen || this.contract.knowsScope("cards");
   }
-  /** Does the deployment mint a `delete` scope? The contract says, or the server has said. */
   deleteScopeExists() {
     return this.deleteScopeSeen || this.contract.knowsScope("delete");
   }
-  /**
-   * `code` first, which is what every other refusal here is read by. The
-   * message match stays as a fallback and is NOT dead code: a key can be
-   * pointed at a deployment older than the change that added the code, and
-   * an older server is exactly when a client should be most careful.
-   */
   looksLikeScopeRefusal(res) {
     if (errorCode(res.body) === "insufficient_scope")
       return true;
@@ -2688,14 +2427,12 @@ var KeeprContext = class {
     }
     return 'This key has read scope, so it cannot write. Note a dry run is also a POST \u2014 a read key cannot even validate rows. Ask the user for a key with "Read and write" scope (web app -> My Profile -> API keys).';
   }
-  /** The sentence for a card change this key is not allowed. Never "read-only": a read-and-write key gets it too. */
   cardsRefusal() {
     if (this.credential === "connection") {
       return 'This connection cannot change cards \u2014 it needs Can change cards, which "Read and write" does not include. ' + WIDEN_CONNECTION("Can change cards turned on");
     }
     return 'This key cannot change cards \u2014 it needs Can change cards. Creating or changing a card (or an element set or layout) is its own scope, and a "Read and write" key does not have it. Create or edit a key with Can change cards turned on (web app -> My Profile -> API keys).';
   }
-  /** The sentence for a delete this key is not allowed. No tool here deletes; this is for relaying a refusal honestly. */
   deleteRefusal() {
     if (this.credential === "connection") {
       return "This connection cannot delete records \u2014 it needs Can delete records, which is off unless the person turned it on when they connected. Deleting is best done by the person in the web app.";
@@ -2707,21 +2444,6 @@ var KeeprContext = class {
       return this.deleteRefusal();
     return scope === "cards" ? this.cardsRefusal() : this.readOnlyRefusal();
   }
-  /**
-   * The scope a 403 was refused for, or null when it was not a scope refusal.
-   * The body's `requiredScope` says it when the server does (write, cards or
-   * delete: what the call needed, which is not always what the tool guessed);
-   * an unnamed refusal is the site's `scope` when the latch already says the key
-   * lacks it. A `read` named is not said as a write refusal (refusalFor would
-   * call a key with no read "read-only"), so it falls to the site's scope.
-   * Call it after noteWriteAttempt, which is what teaches the latch.
-   *
-   * A 403 whose body names another code (`email_unverified`, say) was refused
-   * for that reason, whatever the latch has learned from an earlier call: it
-   * is not a scope refusal (KPR-2167, where one file's write refusal was said
-   * for the next file too). A body with no code still falls to the latch,
-   * because a server older than the codes says nothing else.
-   */
   scopeRefusedBy(res, scope) {
     if (res.status !== 403)
       return null;
@@ -2733,11 +2455,9 @@ var KeeprContext = class {
       return named;
     return this.hasScope(scope) === false ? scope : null;
   }
-  /** failFromResponse with this deployment's contract, so a refusal's code is explained in its words (KPR-1617). */
   failFromResponse(res, what, kql, notes = []) {
     return failFromResponse(res, what, kql, notes, this.contract);
   }
-  /** The update notice, the first time it is asked for; null after, and null when current. */
   takeUpdateNotice() {
     if (this.updateNoticeGiven)
       return null;
@@ -2746,20 +2466,12 @@ var KeeprContext = class {
       this.updateNoticeGiven = true;
     return notice;
   }
-  /** Files-only mode (KEEPR_TOOLS=files, KPR-246): this server carries only the disk tools. */
   get filesOnly() {
     return this.config.toolset === "files";
   }
-  /**
-   * The tool that attaches ONE file from this computer's disk by its path:
-   * keepr_attach_file on the full server, keepr_attach_local_file in
-   * files-only mode — where keepr_attach_file is the connector's, which
-   * runs on keepr's host and cannot read this disk.
-   */
   get diskFileTool() {
     return this.filesOnly ? "keepr_attach_local_file" : "keepr_attach_file";
   }
-  /** One line the client shows on connect. Computed, never canned. */
   instructions() {
     const lines = this.filesOnly ? [FILES_ONLY_PURPOSE] : ["keepr \u2014 structured records over the keepr API."];
     if (!this.startup.reachable) {
@@ -2784,7 +2496,6 @@ var KeeprContext = class {
 ${notice}`);
     return lines.join(" ");
   }
-  /** "This key has read, write and cards scope." — and what it cannot do, when that is worth a clause. */
   scopeSentence() {
     const held = this.knownScopes();
     const list = held.length <= 1 ? held.join("") : `${held.slice(0, -1).join(", ")} and ${held.at(-1)}`;
@@ -2852,7 +2563,6 @@ var LiteSchema = class _LiteSchema {
     if (this.kind !== "string" && this.kind !== "array")
       unsupported(`.${which}() on a ${this.kind}`);
   }
-  /** The JSON Schema zod-to-json-schema writes for the same builder. */
   json() {
     const out = {};
     switch (this.kind) {
@@ -2896,7 +2606,6 @@ var LiteSchema = class _LiteSchema {
       out.description = this.description;
     return out;
   }
-  /** Why `v` does not fit, or null. `at` is the path for the message. */
   problem(v, at) {
     if (v === void 0)
       return this.isOptional ? null : `Required at ${at}`;
@@ -2945,11 +2654,6 @@ var LiteSchema = class _LiteSchema {
         return null;
     }
   }
-  /**
-   * The value as zod's parse returns it, for a value `problem` passed: arrays
-   * and records rebuilt, and a record's own `__proto__` key dropped, as zod
-   * drops it (JSON.parse makes `"__proto__"` an ordinary own key).
-   */
   clean(v) {
     if (v === void 0 || v === null)
       return v;
@@ -3789,7 +3493,6 @@ async function planUploads(ctx, pairs, element) {
       return { error: `keepr would not read the matched items: ${errorMessage(res.body, `HTTP ${res.status}`)}` };
     for (const it of Array.isArray(res.body) ? res.body : []) {
       items.set(String(it._id), {
-        // An item's title is someone's text, said in every line below: one line, here (R1).
         id: String(it._id),
         title: it.displayValue ? cleanText(it.displayValue, 200) : String(it._id),
         cardId: String(it.card_id ?? ""),
@@ -4129,7 +3832,6 @@ async function sendOpened(ctx, job, f, item, now, fh, real) {
     res = await ctx.http.request({
       method: "POST",
       path: `/api/items/${f.itemId}/attachments`,
-      // carriedName: a name keepr cannot carry goes as the name it will be stored under (KPR-2549); http.ts escapes the rest.
       stream: { open: readsFrom(fh, f.size), length: f.size, filename: carriedName(f.name), contentType: contentTypeFor(f.name) }
     });
   } catch (err) {
@@ -4250,22 +3952,18 @@ var LOCAL_TOOLS_PRESENT = "only if keepr's local file tools are among your tools
 var attachFileTool = {
   name: "keepr_attach_file",
   title: "Attach files",
-  // The stdio server's full mode (a path works there). The connector lists
-  // attachFileOnConnectorTool below, in its own words.
   description: "Attaches files to a keepr item. A file held in the conversation goes as content_base64 with a filename, about a megabyte at most; a file on this computer goes by its `path`, streamed from disk, up to 100 MB. keepr_attach_folder fits many files, and keepr_request_upload gives the person a link for files this server cannot read. The item is named by item_id, or by external_id from a keepr_ingest run. With `element`, the files go into one of the item's file elements: a single file element is replaced (the old file is deleted, which needs Can delete records), a list is appended to.",
   writes: true,
-  // It can replace the file in a single file element. Not idempotent:
-  // skip_if_present: false uploads the same file again.
   annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   inputSchema: {
-    item_id: z.string().optional().describe("The item to attach to, 24 hex characters."),
+    item_id: z.string().optional().describe("The item to attach to, by id."),
     run_id: z.string().optional().describe("A runId from a committed keepr_ingest, used with external_id instead of item_id."),
     external_id: z.string().optional().describe("The external_id of a row written by keepr_ingest in this session."),
     files: z.array(z.custom()).min(1).max(20).describe("Files: {filename, content_base64, content_type?} for a small file held in the conversation (about a megabyte at most; the file as the person gave it, not resized or converted) \u2014 or {path} for a file on the computer this server runs on."),
-    skip_if_present: z.boolean().optional().describe("Default true. Skips a file whose name is already attached, so re-running after adding two photos uploads two photos. With `element`, an attachment already there is reused only when no element holds it and its name and size both match; anything else is uploaded fresh."),
-    element: z.string().optional().describe(`A file element of the item's card to put the files into (its name, as keepr_schema lists it, dataType "file", with accept, maxSizeMb and allowMultiple). A single file element takes one file and is replaced; a list is appended to, 20 files at most. Without it, the files are the item's other attachments. With entry_id and column, the repeating group instead.`),
-    entry_id: z.string().optional().describe("With element (a repeating group) and column: the entry to put the files in, by the id keepr gave it (read the item's entries)."),
-    column: z.string().optional().describe("With element and entry_id: a file column of that group (keepr_schema lists a group's columns). It takes files as a file element does.")
+    skip_if_present: z.boolean().optional().describe("Default true: a file whose name is already attached is skipped, so a re-run uploads only what is new. With `element`, an attachment is reused only when no element holds it and its name and size both match."),
+    element: z.string().optional().describe("A file element of the item's card, by name (keepr_schema lists its accept, maxSizeMb and allowMultiple): a single one is replaced, a list appended to, 20 files at most. Without it, the item's other attachments. With entry_id and column, the repeating group instead."),
+    entry_id: z.string().optional().describe("With element (a repeating group) and column: the entry to put the files in, by its id."),
+    column: z.string().optional().describe("With element and entry_id: a file column of that group, taking files as a file element does.")
   },
   handler: async (args, ctx) => {
     let itemId = typeof args.item_id === "string" ? args.item_id : "";
@@ -4618,29 +4316,22 @@ async function loadBytes(spec, allowPath, filesOnly = false) {
 var attachFileOnConnectorTool = {
   ...attachFileTool,
   title: "Attach a small file",
-  // What the connector can do, in its own words (KPR-256): no `path`, no
-  // "plugin" or "extension", and the local tools only on their condition.
-  description: `Attaches a small file held in the conversation to a keepr item: content_base64 with a filename, about a megabyte at most, every character passing through the chat. This connector runs on keepr's servers and cannot read the person's disk. A larger file, or one on the person's computer, goes through keepr's local file tools when they are among the tools (${LOCAL_FILE_TOOL}, keepr_attach_folder), otherwise through keepr_request_upload's link. With \`element\`, they go into a file element: a single one is replaced (its old file deleted, which needs Can delete records), a list appended to.`,
+  description: `Attaches a small file held in the conversation to a keepr item: content_base64 with a filename, about a megabyte at most. This connector runs on keepr's servers and cannot read the person's disk. A larger file, or one on the person's computer, goes through keepr's local file tools when they are among the tools (${LOCAL_FILE_TOOL}, keepr_attach_folder), otherwise through keepr_request_upload's link. With \`element\`, they go into a file element: a single one is replaced (its old file deleted, which needs Can delete records), a list appended to.`,
   inputSchema: {
     ...attachFileTool.inputSchema,
-    files: z.array(z.custom()).min(1).max(20).describe("Files: {filename, content_base64, content_type?} \u2014 a small file held in the conversation (about a megabyte at most; the file as the person gave it, not resized or converted). This connector reads no file from a disk.")
+    files: z.array(z.custom()).min(1).max(20).describe("Files: {filename, content_base64, content_type?} \u2014 a small file held in the conversation (about a megabyte at most; the file as the person gave it, not resized or converted).")
   }
 };
 var attachLocalFileTool = {
   name: LOCAL_FILE_TOOL,
   title: "Attach files from this computer",
-  // The Claude directory's review (KPR-251): say what the tool does and when
-  // it fits; no lines aimed at the model's behaviour, no outside software, no
-  // tool this server does not list.
   description: "Attaches files from this computer's disk to one keepr item, by their path. Each file is streamed from disk, up to 100 MB, so nothing passes through the conversation; keepr_attach_folder fits a whole folder. The item is named by its id, 24 hex characters. With `element`, the files go into one of the item's file elements: a single file element takes one file and replaces the file there (the old file is deleted, which needs Can delete records), and a list takes up to 20. Without `element`, they are the item's other attachments.",
   writes: true,
-  // Not idempotent by contract: a re-run skips a same-named file, but a
-  // single file element is replaced. It writes to keepr, a closed world.
   annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   inputSchema: {
-    item_id: z.string().describe("The item to attach to, 24 hex characters."),
+    item_id: z.string().describe("The item to attach to, by id."),
     files: z.array(z.custom()).min(1).max(20).describe("Files: {path, filename?, content_type?} \u2014 path is where the file is on this computer (in Cowork, inside a folder the person selected for the session, under /sessions/<name>/mnt/); filename renames it in keepr. Hidden files, and anything in a hidden folder of the home folder, are not attached."),
-    skip_if_present: z.boolean().optional().describe("Default true. Skips a file whose name is already attached, so re-running after adding two photos uploads two photos. With `element`, an attachment already there is reused only when no element holds it and its name and size both match; anything else is uploaded fresh."),
+    skip_if_present: z.boolean().optional().describe("Default true: a file whose name is already attached is skipped, so a re-run uploads only what is new. With `element`, an attachment is reused only when no element holds it and its name and size both match."),
     element: z.string().optional().describe("A file element of the item's card to put the files into, by its name. A single file element is replaced; a list is appended to. With entry_id and column, the repeating group instead."),
     entry_id: z.string().optional().describe("With element (a repeating group) and column: the entry to put the files in, by its id."),
     column: z.string().optional().describe("With element and entry_id: a file column of that group.")
@@ -4695,13 +4386,6 @@ var attachFolderTool = {
   title: "Attach a folder from this computer",
   description: "Attaches a whole folder of files (photos, receipts, scans, videos, up to 100 MB each) from this computer's disk to the keepr items they belong to; nothing passes through the conversation. Files match items by subfolder or filename, against this session's keepr_ingest runs (the default), a `map`, `collection` + `match_element`, or `collection` + `source_system` (an import's external ids). Two calls: dry_run: true shows the match and returns a `confirm` token; the same arguments with dry_run: false and that token upload, then keepr_attach_status. A re-run skips files already there.",
   writes: true,
-  // Destructive ⚑ (the coordinator's call, KPR-256): by the narrow MCP sense
-  // it only adds — a single file element that holds a file is left alone —
-  // but it copies files off the person's computer, the riskiest thing any
-  // keepr tool does, and the dry-run confirm is a step the model takes, not
-  // a click by the person (the security review's F-246-1; the folder-root
-  // fence is KPR-268). Claude always asks before a destructive tool runs, so
-  // every bulk upload gets the person's click. Re-running skips what arrived.
   annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   inputSchema: {
     folder: z.string().min(1).describe("The folder, as a path this server can read: on Claude Code, the person's own disk; in Cowork, a folder the person selected for the session, under /sessions/<name>/mnt/. Files this server cannot read go up through keepr_request_upload's link instead."),
@@ -4866,7 +4550,6 @@ ${refused.slice(0, 20).map((f) => `  ${identifierText(f.file.rel)}: ${f.refused}
       `Uploading in the background (job ${job.id}), ${CONCURRENCY} at a time, streamed from disk.`,
       `Call keepr_attach_status with job_id ${job.id} to see progress \u2014 every minute or so, not in a tight loop.`,
       "The job runs inside this server: if the app restarts, run the same folder again and it sends only what is missing.",
-      // What does not go is said in the real run too, not only in the dry run before it (KPR-2563, as keepr.py does).
       ...matched.unmatched.length ? ["", `UNMATCHED (${matched.unmatched.length}):`, listUnmatched(matched.unmatched)] : [],
       ...skipped.length ? ["", `LEFT OUT (${skipped.length}):`, listSkipped(skipped)] : []
     ].join("\n"), { ok: true, dryRun: false, job_id: job.id, leftOut: skipped.slice(0, 500), counts: { files: going.length, refused: refused.length, unmatched: matched.unmatched.length, leftOut: skipped.length, bytes } });
@@ -5046,16 +4729,7 @@ var { run_id: _runId, ...folderArgsWithoutRun } = attachFolderTool.inputSchema;
 var attachFolderFilesOnlyTool = {
   ...attachFolderTool,
   title: "Attach a folder from this computer",
-  // What it does and when it fits — no lines aimed at the model's behaviour,
-  // no tool this server does not list (the Claude directory's review, KPR-251).
   description: "Attaches a folder of files (photos, receipts, scans, videos, up to 100 MB each) from this computer's disk to the keepr items they belong to; nothing passes through the conversation. keepr_attach_local_file fits one file or two. Files match items by subfolder or filename, against `collection` + `source_system` (an import's external ids), `collection` + `match_element` (an element's value, such as a receipt number) or a `map` of item ids. Two calls: dry_run: true shows the match and returns a `confirm` token; the same arguments with dry_run: false and that token upload, then keepr_attach_status.",
-  // Destructive ⚑ (the coordinator's call, KPR-256): by the narrow MCP sense
-  // it only adds — a single file element that holds a file is left alone —
-  // but it copies files off the person's computer, the riskiest thing any
-  // keepr tool does, and the dry-run confirm is a step the model takes, not
-  // a click by the person (the security review's F-246-1; the folder-root
-  // fence is KPR-268). Claude always asks before a destructive tool runs, so
-  // every bulk upload gets the person's click. Re-running skips what arrived.
   annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   inputSchema: {
     ...folderArgsWithoutRun,
@@ -5088,13 +4762,13 @@ var connectTool = {
   name: "keepr_connect",
   title: "Connect to keepr",
   description: "Connects this keepr server to the person's keepr account: it opens keepr in their browser, where they sign in if needed and click Allow; nothing to copy or paste. It is what the other keepr tools ask for when keepr is not connected. Until the person has clicked Allow it answers that it is waiting, with a link for when no browser tab opened; called again, it finishes the connection without opening a second tab.",
-  // Writes this computer's connection and makes a grant in keepr; changes
-  // nothing that was there. Connected already, it says so and does nothing.
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   inputSchema: {},
   unguarded: true,
   handler: async (_args, ctx) => {
     const connection = ctx.connection;
+    if (ctx.config.urlRefused && ctx.config.keyProblem)
+      return fail(ctx.config.keyProblem, { state: "failed" });
     if (!connection)
       return fail("This keepr server cannot connect itself: it is reached through a connector that is connected already.");
     if (ctx.config.apiKey) {
@@ -5129,11 +4803,12 @@ var disconnectTool = {
   name: "keepr_disconnect",
   title: "Disconnect from keepr",
   description: "Disconnects this keepr server from the account keepr_connect connected it to: the connection is revoked in keepr and forgotten on this computer. It is for when the person asks to disconnect, sign out or switch accounts.",
-  // Revokes a grant. Disconnected already, it says so and does nothing.
   annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   inputSchema: {},
   unguarded: true,
   handler: async (_args, ctx) => {
+    if (ctx.config.urlRefused && ctx.config.keyProblem)
+      return fail(ctx.config.keyProblem, { state: "failed" });
     const connection = ctx.connection;
     connection?.refreshFromDisk();
     if (!connection || !connection.connected && !connection.waiting) {
@@ -5160,9 +4835,6 @@ var disconnectFilesOnlyTool = {
 var FILES_ONLY_TOOLS = [
   attachLocalFileTool,
   attachFolderFilesOnlyTool,
-  // The status tool as every mode lists it (its own title and annotations
-  // since KPR-256); keepr_connect and keepr_disconnect with descriptions
-  // that say they sign in these tools alone, not the connector.
   attachStatusTool,
   connectFilesOnlyTool,
   disconnectFilesOnlyTool
@@ -5204,7 +4876,6 @@ function serveStdio(ctx, tools, info, input, output) {
             description: describeFor(t2, ctx),
             inputSchema: objectJson(t2.inputSchema),
             ...t2.annotations ? { annotations: t2.annotations } : {},
-            // What the SDK server says of every tool (the tasks extension): no task mode.
             execution: { taskSupport: "forbidden" }
           }))
         });

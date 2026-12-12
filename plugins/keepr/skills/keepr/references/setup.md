@@ -30,6 +30,7 @@ or nothing**. The preview is what the person agrees to — so read it to them.
 | --- | --- |
 | read the collection's cards and its rules | `keepr_schema` |
 | read each card's layouts (what a layout entry would replace) | `keepr_schema` with `include_layouts: true` |
+| read the setup document's whole shape (every part's keys) | `keepr_schema` with `grammar: "setup"` |
 | propose a setup | `keepr_propose_setup` |
 | apply it | `keepr_apply_setup` with the token, the collection name typed back, and the same `collection` and `setup` you proposed |
 | list rules, a rule's runs | `keepr_automations` (`list`, `runs`) |

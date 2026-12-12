@@ -3,6 +3,36 @@
 Each release lists the two versions it carries: the skill's (which is also the
 plugin's) and the server's.
 
+## 2.116.5 — 2026-12-11
+
+Skill 2.116.5, keepr-mcp 0.99.6. Also the first release of 2.116.4, 2.116.3, 2.116.2 and 2.116.1, below.
+
+- The local keepr server and the connector no longer follow a redirect from keepr's address: a proxy or a login page in front of keepr can no longer make them send your records or files on to another address. A redirected call is sent once and answered in words that say keepr's address redirected it and that KEEPR_URL must name keepr itself.
+
+## 2.116.4 — 2026-12-11
+
+Skill 2.116.4, keepr-mcp 0.99.5.
+
+- Your assistant starts every conversation with keepr reading about a sixth less: the full shape of a setup, a chart, a card change and a card proposal is now read when it is needed, from keepr itself, instead of arriving with every conversation. The first setup or chart in a conversation can take one extra step; nothing an assistant may do, or must ask you first, has changed.
+
+## 2.116.3 — 2026-12-11
+
+Skill 2.116.3, keepr-mcp 0.99.4.
+
+- The local keepr server now keeps a path in KEEPR_URL for every call and for signing in, so a keepr served under an address like https://example.test/keepr works the same way both times. Its sign-in calls also stop at a redirect instead of repeating your sign-in somewhere else, and say the server redirected.
+
+## 2.116.2 — 2026-12-11
+
+Skill 2.116.2, keepr-mcp 0.99.3.
+
+- Your assistant starts every conversation with keepr reading less: the descriptions of keepr's tools say the same things in fewer words, about a seventh shorter in all and a quarter shorter for charts. Nothing an assistant may send, or must ask you first, has changed.
+
+## 2.116.1 — 2026-12-11
+
+Skill 2.116.1, keepr-mcp 0.99.2.
+
+- The local keepr server no longer sends your key or sign-in to a KEEPR_URL that is plain http on another computer. It says what is wrong and does nothing until the address is fixed; https addresses and a keepr running on your own computer (localhost, 127.0.0.1) work as before.
+
 ## 2.116.0 — 2026-12-10
 
 Skill 2.116.0, keepr-mcp 0.99.1.
