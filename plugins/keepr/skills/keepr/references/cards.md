@@ -55,8 +55,7 @@ Three words the person reads, and you use too:
   core always comes; each add-on comes when it is ticked.
 - **Scenarios**: presets for a situation ("Family cars", "A small fleet"). A
   scenario ticks its own add-ons and examples. A scenario is not a second
-  bundle: one bundle, several ways to start. (keepr used to call them
-  *listings*; the tools still accept `listing` and say `scenario`.)
+  bundle: one bundle, several ways to start.
 - **What it holds, by type**: every thing a bundle would add, grouped — cards,
   saved lists, charts, rules and the rest — each with a local id. The person
   can take or leave a whole type, or any one thing in it.
@@ -69,9 +68,8 @@ Three words the person reads, and you use too:
    they follow rather than add. A published collection whose cards extend a
    base card is a **catalog** of that base card's records: its row says so
    ("A catalog of Product models · 207 records"), and `base` (a base card's key,
-   "product-model") lists only the catalogs of that base card. `kind` still narrows by shape (one card, one
-   that brings collection settings, any other) but is going away: leave it out
-   unless they ask for that shape.
+   "product-model") lists only the catalogs of that base card. Every package is a bundle: there
+   is no `kind` to narrow by.
 2. **Read** the likely ones with `action: "read"`: every card and element, the
    add-ons, the scenarios, what each rule does, and **WHAT IT HOLDS, BY TYPE**:
    each type's count, how it arrives (made as it is; rules and notifications
@@ -182,6 +180,48 @@ Three words the person reads, and you use too:
    change once it is installed (`keepr_propose_card` with a `change`, on the
    card the bundle made), not a second card beside it. Read the collection's
    schema again first: the card keys are the ones keepr gave on install.
+
+### A bundle's setup
+
+A bundle can ask the person a few steps once it is added: add the records it
+starts from, such as its residents (an **Add many** step), answer a few
+questions that set it up (a **Questions** step: the collection's time zone,
+which choices a field offers, how early a reminder warns, whether an add-on
+comes), or turn on its rules (a **Switch on** step). A **required** step holds
+the bundle's cards: until it is done, they take no new record from anyone, and
+none of its rules can be turned on.
+
+1. **Say what is left.** `keepr_add_package`'s answer says when the bundle it
+   added asks a setup, and which steps are required. `keepr_discover` with
+   `action: "setup"`, the bundle's `key` and the `collection` reads it at any
+   time: what is left, whether it holds the cards, and each step with its
+   questions. Tell the person in those words.
+2. **A Questions step: ask, preview, then a yes.** Ask each question in plain
+   words, with its choices. Never answer one for them: a default is a
+   suggestion to offer, not an answer. Preview their answers with
+   `keepr_discover` `action: "setup"`, the `step` and `answers`: keepr says what
+   each answer would write, from what to what, the reminders a new time zone
+   moves, and any choice they take off that records still hold. Show it. For
+   such a choice, ask whether it stays on the list or comes off (the records
+   keep their value either way), and preview again with `in_use`. After a clear
+   yes, `keepr_add_package` with the preview's `preview_token` and
+   `confirm_collection_name` sends exactly those answers; anything they change
+   is a new preview, and keepr refuses answers whose preview no longer holds.
+3. **An Add many step: its records go through the step.** The step names the
+   card its records go on. Build the rows as for any import, then call
+   `keepr_ingest` with `setup_step: { "bundle": key, "step": step }`: a dry run
+   first, shown, and the commit after their yes. A plain import onto a held
+   card is refused; the step's rows land, on its own cards only. The step is
+   done from the first record that lands, and the hold lifts once every
+   required step is done.
+4. **What stays the person's.** You never skip a step, and a required one
+   least of all: skipping it is the person's safeguard. You never turn rules on,
+   and an answer of yours never adds an add-on. For each, give them the setup
+   link the answer carries: they finish it there, or skip every required step
+   at once.
+5. **A record refused because a setup holds its card.** Say whose setup it is
+   and give the link. If the records are the ones its Add many step asks for,
+   send them through the step instead.
 
 ## Creating a card
 

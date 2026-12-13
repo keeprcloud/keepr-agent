@@ -814,16 +814,20 @@ var LocalConnection = class {
     }
     if (meta.issuer !== s.issuer)
       return s.accessToken ?? null;
-    const res = await this.post(meta.token_endpoint, {
+    const send = () => this.post(meta.token_endpoint, {
       grant_type: "refresh_token",
       refresh_token: s.refreshToken,
       client_id: s.clientId
-    }, "token request").catch((err) => {
+    }, "token request").then((r) => ({ r, lost: false }), (err) => {
       if (err instanceof SignInRedirect)
         process.stderr.write(`keepr-mcp: ${err.message}
 `);
-      return null;
+      return { r: null, lost: !(err instanceof SignInRedirect) };
     });
+    let sent = await send();
+    if (sent.lost)
+      sent = await send();
+    const res = sent.r;
     if (!res)
       return s.accessToken ?? null;
     if (res.status === 400 && res.json?.error === "invalid_grant") {
@@ -1959,6 +1963,9 @@ var ProposalStore = class {
   install(spec) {
     return this.add({ kind: "install", ...spec });
   }
+  bundleSetup(spec) {
+    return this.add({ kind: "bundle-setup", ...spec });
+  }
   add(spec) {
     this.sweep();
     if (this.open.size >= MAX_OPEN) {
@@ -2134,7 +2141,7 @@ This is a bug in keepr-mcp, not something the user did.`)) : guard(def, ctx, arg
 
 // dist/src/server.js
 var SERVER_NAME = "keepr";
-var SERVER_VERSION = "0.99.6";
+var SERVER_VERSION = "0.101.0";
 var WEBSITE_URL = "https://keepr.cloud";
 var KQL_REFERENCE_URL = `${WEBSITE_URL}/docs/guides/finding-and-lists/kql-reference`;
 function brandIcons(publicUrl = process.env.KEEPR_PUBLIC_URL || "https://api.keepr.cloud") {
@@ -2488,6 +2495,7 @@ var KeeprContext = class {
     if (!this.filesOnly) {
       lines.push("A comment added through keepr_add_comment is published as this person and read by everyone who can read its item; only the person can edit or delete it, in keepr.");
       lines.push(DISCOVER_FIRST);
+      lines.push(BUNDLE_SETUP);
     }
     const notice = updateNotice(this.updates);
     if (notice)
@@ -2508,6 +2516,7 @@ ${notice}`);
   }
 };
 var DISCOVER_FIRST = "keepr_discover searches Discover, keepr's catalog of ready-made bundles of cards: for a new kind of record, search it before proposing a card or setup.";
+var BUNDLE_SETUP = 'A bundle can ask the person a few setup steps once it is added, and while a required step is open its cards take no new record: keepr_discover "setup" reads what is left, and a step only the person can take is answered with the link to it in keepr.';
 var FILES_ONLY_PURPOSE = "keepr file tools \u2014 the part of keepr that reads files on this computer's disk. keepr_attach_local_file attaches files to an item by their path, and keepr_attach_folder a whole folder onto the items its files belong to (keepr_attach_status follows that upload); keepr_connect and keepr_disconnect sign this server in to keepr and out. Every other keepr tool \u2014 collections, schema, items, search, charts, imports, cards, upload links \u2014 is on the keepr connector: The connector finds items and their ids; this server only sends files from this computer to them. An import made through the connector is not seen here, so name items by item_id, or match a folder by `collection` + `match_element` or a `map` of item ids.";
 var WIDEN_CONNECTION = (what) => `The person can widen it in keepr: disconnect this assistant under Connected assistants on their account page, then connect again with ${what}.`;
 function isConfig(v) {

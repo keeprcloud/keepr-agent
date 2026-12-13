@@ -3,6 +3,18 @@
 Each release lists the two versions it carries: the skill's (which is also the
 plugin's) and the server's.
 
+## 2.118.0 — 2026-12-13
+
+Skill 2.118.0, keepr-mcp 0.101.0. Also the first release of 2.117.0, below.
+
+- Your assistant no longer sorts a ready-made bundle into a card, a bundle or a collection: Discover answers stop naming a kind, searching by kind is gone, and a link it gives you opens a bundle's scenario by its own name. Nothing else about finding, reading or adding a bundle changes.
+
+## 2.117.0 — 2026-12-12
+
+Skill 2.117.0, keepr-mcp 0.100.0.
+
+- Your assistant can walk you through a bundle's setup: after adding a bundle it says what the setup still asks and whether a required step is holding the bundle's cards, previews your answers to a step's questions before writing them, and adds a step's roster through that step. Skipping a step, turning rules on and adding an add-on stay yours, and your assistant gives you the link.
+
 ## 2.116.5 — 2026-12-11
 
 Skill 2.116.5, keepr-mcp 0.99.6. Also the first release of 2.116.4, 2.116.3, 2.116.2 and 2.116.1, below.
