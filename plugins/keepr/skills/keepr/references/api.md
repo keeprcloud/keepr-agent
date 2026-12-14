@@ -389,18 +389,13 @@ this skill never sends it.
 
 ### Finding a person by email
 
-A person element takes an account's id, never a name or an address. To find the account
-behind an address you were given:
-
-```bash
-curl -s -H "Authorization: Bearer $KEEPR_API_KEY" \
-  "https://api.keepr.cloud/api/users/search?email=ana%40example.com"
-```
-
-An exact address (any case) answers the one active account (`_id`, name, `email`), or `[]`.
-There is no way to list or guess at people: no match means no account, and the element
-is left empty and the person told (`references/sdlc-import.md` shows the report). The
-connector's tools have no call for this.
+A person element takes an account's id, never a name or an address. Whether an
+address has a keepr account is asked only from a person's own signed-in session:
+an API key or a connection is refused with a `403` (keepr's own message says
+why), so this skill cannot look one up. Leave the element empty and tell the person who is not
+assigned and why; they can pick each one in keepr, where the picker finds anyone by
+their full address. The people a collection is already shared with are listed by
+name, with no address, at `GET /api/collections/{id}/collaborators`.
 
 ### Me too — the person's own
 

@@ -3,6 +3,18 @@
 Each release lists the two versions it carries: the skill's (which is also the
 plugin's) and the server's.
 
+## 2.118.2 — 2026-12-14
+
+Skill 2.118.2, keepr-mcp 0.101.1. Also the first release of 2.118.1, below.
+
+- The skill and the connector know one more row code from keepr's published contract, sequence_out_of_range: a record an import would number past the largest number keepr can hold exactly. That row fails alone and the others land; your assistant says so and that a retry does not help until the numbered element's series is widened or restarted on the card.
+
+## 2.118.1 — 2026-12-13
+
+Skill 2.118.1, keepr-mcp 0.101.0.
+
+- Your assistant no longer looks people up by email address: keepr now answers whether an address has an account only to you, signed in. A Jira or Azure DevOps import leaves its assignees and reporters empty and lists each name with its email, for you to pick in keepr.
+
 ## 2.118.0 — 2026-12-13
 
 Skill 2.118.0, keepr-mcp 0.101.0. Also the first release of 2.117.0, below.

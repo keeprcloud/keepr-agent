@@ -107,19 +107,16 @@ Notes that the table cannot carry:
 ## People
 
 Match by **email**, never by name. Azure DevOps gives it in `Assigned To`. Jira's file
-has display names only: ask the person for the email of each distinct name, once, in
-one list. Then find each account by its exact email (references/api.md, "Finding a
-person by email"); send the account's id.
+has display names only. keepr answers whether an address has an account only to a
+person's own signed-in session, never to a key or a connection (references/api.md,
+"Finding a person by email"), so this import cannot find the accounts: leave every
+assignee and reporter out, and list each name with its email in the report.
 
-A person with no email, or an email with no keepr account, is **left unassigned**
-and named in the report, with the reason. Do not try nearby spellings, do not
-send a name or an email in the element, and do not make a guess from a
-colleague's address. Say that anyone they invite later can be assigned by
-running the same file again.
-
-With only the connector's tools (no way to call the search), no one can be matched
-this way: leave every assignee and reporter out, list the names and emails, and say
-that assigning them is a step in keepr.
+Say that assigning them is a step in keepr: the person picks each one there (the
+picker finds anyone by their full address), and a later run of the same file keeps
+what they picked unless the file names someone new. Do not try nearby spellings, do
+not send a name or an email in the element, and do not make a guess from a
+colleague's address.
 
 ## Status, resolution, type and priority
 
@@ -218,7 +215,7 @@ force it.
 After the last commit, say, in plain words and with the item titles or keys:
 
 - how many sprints, epics and work items were created, updated and skipped, and the collection's link;
-- **people left unassigned**, each with the reason (no email, or no keepr account);
+- **people left unassigned**, each name with its email, to pick in keepr;
 - **statuses mapped through a category**, and **types mapped by an answer**;
 - every **line you wrote to satisfy a gate**, by key and element;
 - **labels** left out for want of a tag, **sprints** left off for want of dates, **sprint history** not kept;
