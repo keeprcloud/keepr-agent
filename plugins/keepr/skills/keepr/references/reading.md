@@ -228,6 +228,17 @@ join across two cards, `kql.md` shows the dot-walk (`resident.move-in-date`)
 and facet (`@person = …`) forms; if neither reaches it, say so rather than
 fetching both sides and matching them by eye.
 
+## Supporting cards
+
+A card the person marked **supporting** (vendors, containers, a parts catalog)
+holds records that support the collection's main ones; `keepr_schema` marks it
+`SUPPORTING`. It is not hidden or private, and a default read returns its items
+like any other. When you summarize a collection, lead with the main cards and
+mention the supporting ones after. `keepr_get_items` takes `cards: "main"` to
+leave their items out (it says how many it left out and how to include them),
+`"supporting"` for only them, and `"all"` (the default) for everything. Never
+tell the person those records are hidden or private.
+
 ## Reporting
 
 A good read answer has four parts, in this order:

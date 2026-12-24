@@ -3,6 +3,12 @@
 Each release lists the two versions it carries: the skill's (which is also the
 plugin's) and the server's.
 
+## 2.119.0 — 2026-12-22
+
+Skill 2.119.0, keepr-mcp 0.102.0.
+
+- Your assistant sees which bundles an add-on brings, and says so before anything is added. Reading a bundle in Discover lists what each add-on and scenario builds on, and which bundles build on this one. A preview names every bundle your choices would bring and what needs it, and your assistant confirms one only after you agree. When an add-on brings a health bundle, or needs an add-on of a bundle you already have, it tells you which one and gives you the link to add it yourself.
+
 ## 2.118.2 — 2026-12-14
 
 Skill 2.118.2, keepr-mcp 0.101.1. Also the first release of 2.118.1, below.

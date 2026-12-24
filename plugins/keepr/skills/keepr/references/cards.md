@@ -77,6 +77,17 @@ Three words the person reads, and you use too:
    afterwards) and each thing's local id, add-on and what it needs. Judge the
    fit from that, not from the name. `scenario` reads it as one scenario ticks
    it.
+
+   **An add-on can build on another bundle**, and then ticking it brings that
+   bundle too. `read` says it under the add-on (*builds on, so ticking it also
+   brings*), says what the bundle itself always brings (*Builds on*) and what
+   a scenario brings, and lists the published *Bundles that build on this
+   one*; a search row says the first ones too. Offer an add-on with what it
+   brings in the same breath: "Training log also adds the Core staff bundle.
+   Do you want both?" One marked a health bundle is the person's to add, so
+   say that before they choose it. `read` and `search` give no name for one
+   that is not on Discover now: what needs it cannot be added until it is
+   back. (A refused preview or add may still say its key or its name.)
 3. **Show at most three candidates**, each with one line on how it fits and one
    on what it lacks for this person ("Vehicle care: services, costs and
    reminders for each car. It has nowhere for tyre pressures."). Say which one
@@ -127,8 +138,18 @@ Three words the person reads, and you use too:
    rename because the collection already has one, and what arrives paused or
    off until they turn it on. Its answer ends with a preview token and the
    install link with those choices filled in (the link carries the scenario,
-   add-ons and examples, not the selection: they untick those again there). A
-   health bundle's preview says the person adds it: an assistant never does.
+   add-ons and examples. It does not carry the selection, the add-ons picked
+   for a bundle this one needs, or which of their cards it uses: they make
+   those choices again there, so tell them which). A
+   health bundle's preview says the person adds it: an assistant never does,
+   and neither does it add a bundle whose chosen add-ons bring a health bundle,
+   or need an add-on of one that is already there. The preview names the
+   health bundle. For one it would bring, it also names the add-on that needs
+   it. For one already there it does not say which add-on is missing or which
+   of the chosen ones needs it: `read` lists the add-ons that build on that
+   bundle. Say what you know, and give them the link, where
+   they read what keepr asks, agree, and press **Add to collection**; or, if
+   they would rather, preview again without that add-on.
 
    **A bundle that can use a card they already have.** Some bundles' cards
    (a Staff member, a Resident) can use a card the collection already holds
@@ -146,14 +167,25 @@ Three words the person reads, and you use too:
    each change themselves.
 
    **A bundle that needs other bundles.** The preview's **BUNDLES THIS
-   NEEDS** lists the bundles it builds on (added first), and each one's
-   add-ons. The first preview of such a bundle is refused
+   NEEDS** lists the bundles this choice of add-ons brings (added first), what
+   needs each (the bundle itself, or which add-on), and each one's own
+   add-ons. The first preview of such a choice is refused
    `dependencies_unconfirmed`: nothing comes unseen. Tell them which bundles
-   it would add and ask which add-ons of each they want (a *needed* one comes
-   anyway), then preview again with `dependencies`:
+   it would add and why, ask whether they want them and which add-ons of each
+   (a *needed* one comes anyway). **Only once they agree**, preview again with
+   `dependencies`:
    `[{ "package": "core-staff", "install": true, "add_ons": ["training"] }]`,
-   one entry per bundle listed. One already in the collection is skipped. A
+   one entry per bundle listed. `install: true` is the person's yes, so you
+   write it for a bundle they were told of and never as a guess; an entry
+   without `install` is refused. If they do not want a bundle, leave out the
+   add-on that needs it. One already in the collection is skipped. A
    selection is the asked bundle's alone: a bundle it needs comes whole.
+
+   **You never add to a bundle they already have.** When the collection has a
+   bundle this one needs, but without an add-on it needs, keepr refuses
+   (`dependency_addon_missing`) and names both. Say which add-on of which
+   bundle it is and give them the link, where they can add it; there is no
+   word for `dependencies` that does it from here.
 6. **Add it once they say yes — or hand over the link.** Ask plainly: this
    bundle, this scenario, these add-ons, leaving out these things, into this
    collection (or a new one named so), with or without the examples — and,
@@ -167,8 +199,14 @@ Three words the person reads, and you use too:
    Anything they change means a new preview first: the token is for exactly
    the choices previewed, it lasts 30 minutes, and it is spent by the first
    install; a card of theirs or a bundle in the collection changing in between
-   means a new preview too, and keepr's refusal says so. Then say what was
-   added, what was left out, and what arrived paused or off — rules,
+   means a new preview too: keepr refuses the add and says the preview no
+   longer fits. It does not say what moved, and the bundles this one brings may
+   be what changed. Nothing was added. Preview again, compare it with the
+   preview the person agreed to, tell them what is different, and add only
+   after a yes to the new one. If the refusal is `dependencies_unconfirmed`
+   instead, it lists what it would now also bring under **WHAT CHANGED SINCE
+   THE PREVIEW**: read that out, then do the same. Never send an add again by
+   itself. Then say what was added, what was left out, and what arrived paused or off — rules,
    notifications and forms wait for them in keepr, and you may turn on only a
    rule that changes nothing beyond its own record. If they would rather add it
    themselves, or the bundle is a health bundle (it asks for their own
@@ -532,6 +570,14 @@ to skip the preview: it is where the token comes from.
   long; `''` and `[]` clear
   them. A card's guide is its own: a child card inherits none. A new card gets
   its guide by a change once it exists.
+
+### Marking a supporting card
+
+`options: { "supporting": true }` in a card's options (a proposal's or a
+change's) marks it as holding records that support the collection's main ones;
+`false` takes the mark off, and a card that says nothing inherits its parent's.
+It is a default for lists that mix cards, never access: nothing becomes hidden
+or private, and the preview shows it as `~ card options.supporting`.
 
 ### Reading the preview
 
