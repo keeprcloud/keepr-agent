@@ -144,10 +144,8 @@ Three words the person reads, and you use too:
    health bundle's preview says the person adds it: an assistant never does,
    and neither does it add a bundle whose chosen add-ons bring a health bundle,
    or need an add-on of one that is already there. The preview names the
-   health bundle. For one it would bring, it also names the add-on that needs
-   it. For one already there it does not say which add-on is missing or which
-   of the chosen ones needs it: `read` lists the add-ons that build on that
-   bundle. Say what you know, and give them the link, where
+   health bundle, which of the chosen add-ons needs it and, for one already
+   there, the add-on it lacks. Say all of it, and give them the link, where
    they read what keepr asks, agree, and press **Add to collection**; or, if
    they would rather, preview again without that add-on.
 
@@ -186,6 +184,12 @@ Three words the person reads, and you use too:
    (`dependency_addon_missing`) and names both. Say which add-on of which
    bundle it is and give them the link, where they can add it; there is no
    word for `dependencies` that does it from here.
+
+   **A bundle can add elements to another bundle's card.** The preview names
+   each one, by bundle and card: read them out before you ask. When that card
+   comes in the same request, a yes covers them. When it is already in the
+   collection, the preview says `binding_needs_person`: give them the link,
+   where they see the same list and add it.
 6. **Add it once they say yes — or hand over the link.** Ask plainly: this
    bundle, this scenario, these add-ons, leaving out these things, into this
    collection (or a new one named so), with or without the examples — and,

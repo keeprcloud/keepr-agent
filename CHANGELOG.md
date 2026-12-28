@@ -3,6 +3,12 @@
 Each release lists the two versions it carries: the skill's (which is also the
 plugin's) and the server's.
 
+## 2.120.0 — 2026-12-25
+
+Skill 2.120.0, keepr-mcp 0.103.0.
+
+- Your assistant tells you when a bundle would add elements to another bundle's card, naming each element, the card and the bundle before anything is added. If that card is already in your collection, it gives you the link to add it yourself.
+
 ## 2.119.0 — 2026-12-22
 
 Skill 2.119.0, keepr-mcp 0.102.0.
