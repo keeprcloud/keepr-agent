@@ -3,6 +3,12 @@
 Each release lists the two versions it carries: the skill's (which is also the
 plugin's) and the server's.
 
+## 2.121.0 — 2026-12-28
+
+Skill 2.121.0, keepr-mcp 0.104.0.
+
+- Your assistant can build a multi add: one form that adds several items at once, such as a feeding tube and its tube change, with what they share asked once and values carried from one to the next. It can make the cards and the form over them together, and quick adds it sets up can start from your last value or an average. Before anything changes it tells you, step by step, what the form adds and what fills each part.
+
 ## 2.120.0 — 2026-12-25
 
 Skill 2.120.0, keepr-mcp 0.103.0.

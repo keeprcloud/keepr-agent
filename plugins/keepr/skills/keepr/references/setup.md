@@ -2,7 +2,8 @@
 
 A **setup** is everything about a collection that is not its records: how its
 cards look in a list (tile layouts), which columns its tables show, how its
-item form is grouped, its printable pages, its saved filters and quick adds,
+item form is grouped, its printable pages, its saved filters, quick adds and
+**multi adds** (one form that adds several items together),
 the **related lists** each item shows (an epic's open work items), its tags, the **rules** that run on its records (automations), its
 notifications, and its charts and dashboards. One setup can make new cards
 too, and arrange the ones the collection already has.
@@ -18,6 +19,7 @@ or nothing**. The preview is what the person agrees to — so read it to them.
 | to start keeping a new kind of record — its cards, rules and dashboards together | Discover first: a ready-made bundle may already hold it (`references/cards.md`, "Discover first"); a setup when none fits |
 | a list, table, form or page laid out differently | a setup |
 | filters or quick adds for everyone | a setup |
+| one form that adds several items at once — a new tube and its tube change | a setup (multi adds) |
 | a named list on each item of the items that link to it — an epic's "Open work items" | a setup (related lists) |
 | "when X happens, do Y" — stamp a date, notify me, update linked records, make a task every week | a setup (automations) |
 | a notification for the collection | a setup (notifications) |
@@ -57,6 +59,7 @@ blueprint — so there is nothing to translate. Every section is optional:
     "savedFilters":      [ { "name": "Open bugs", "query": "card = bug and status != done" } ],
     "quickAddTemplates": [ { "name": "New bug", "cardRef": { "ref": "bug" },
                              "defaults": { "status": { "kind": "static", "value": "open" } } } ],
+    "multiAddForms":     [ … ],   // forms that add several items at once — below
     "relatedLists":      [ … ],   // named lists of linked items on each item of a card — below
     "tags":              [ … ],   // new tags, each optionally applied by a rule — which always arrives paused,
                                   // and the person turns it on in keepr › Settings › Tags
@@ -78,7 +81,7 @@ keepr's tools put them in place before anything is sent.
 
 **Changing what is there.** An entry that matches something the collection
 has — a tile or table or form at its tier, or a page layout, filter, quick add,
-rule, chart or dashboard by `id` or exact name (a notification by `key`) —
+multi add, rule, chart or dashboard by `id` or exact name (a notification by `key`) —
 **changes** it rather than adding a second. A dashboard's tile names one of the
 setup's charts by `chartRef` (its `localId`) or a chart the collection already
 shows by `chartId`. The preview marks every entry `adds`, `CHANGES` (with
@@ -238,6 +241,62 @@ build it from the card's own elements in the order the person reads them. The
 preview draws it part by part in words ("the entries of ingredients as
 bullets…"): read those lines to the person. A name the card does not have is
 the setup's problem, naming the part, and nothing is applied.
+
+## Multi adds
+
+A **multi add** is one form that adds several items together, for everyone in
+the collection. Each **step** adds an item of its card; the form asks for what
+they share once. Offer one when the person says two records always arrive as a
+pair. A feeding tube and its tube change:
+
+```json example
+{ "name": "Tube change",
+  "inputs": [ { "key": "person", "label": "Person", "dataType": "card-lookup",
+                "options": { "lookupCardId": { "key": "person" }, "required": true } } ],
+  "steps": [
+    { "key": "tube", "cardRef": { "ref": "tube" }, "required": true,
+      "fields": { "person": { "from": "input", "input": "person" } },
+      "defaults": { "size": { "kind": "source", "source": "last", "element": "size" } } },
+    { "key": "change", "cardRef": { "ref": "tube-change" }, "required": true,
+      "fields": { "person": { "from": "input", "input": "person" },
+                  "tube": { "from": "step", "step": "tube" },
+                  "size": { "from": "element", "step": "tube", "element": "size" } },
+      "defaults": { "day": { "kind": "formula", "formula": "today()" } } } ],
+  "sources": [ { "key": "last", "label": "Last change", "cardRef": { "ref": "tube-change" },
+                 "filter": "person = \"{{input.person}}\"",
+                 "order": { "by": "element", "element": "day", "pick": "newest" } } ],
+  "linkItems": true }
+```
+
+Here the setup makes both cards too, so each is named by `ref`; a card the
+collection has is named by `key`, and one form can mix them.
+
+- **`inputs`** — what the form asks for once. Each must be used by a step's
+  `fields` or by a filter.
+- **`fields`** — what fills an element without asking: `input` (what the form
+  asked for), `step` (a lookup, linked to the item an earlier step adds),
+  `element` (a copy of an earlier step's value), `static` (always this value),
+  or `omit` (left off the form).
+- **`defaults`** — what an element starts at, which the person can change:
+  `static` a value, `formula` one worked out, `source` one read from another
+  item.
+- **`sources`** — the items defaults read: a card, a `filter` (which may use an
+  answer, `{{input.<key>}}`) and an `order` that picks one; or, with `measure`
+  (`{ "op": "avg", "element": "size" }`), a summary of several. A **quick add**
+  takes `sources` too, so "start at the last value" needs no multi add.
+- A step may also carry `label`, `repeat` (`{ "min": 1, "max": 5 }`: it adds
+  several) and `seedFrom` (its lines start from items that are there).
+  `linkItems: true` links everything the form adds to each other.
+
+The preview says in sentences what each step adds and what fills it. **Read
+them to the person**: they are how someone who never sees this document knows
+what the form will do. A fault is refused there, naming its place
+(`collection.multiAddForms[0].steps[1].fields.tube`).
+
+An entry with the `id` or exact name of a form for everyone says the whole form:
+a part left out is cleared, except `sources`, which are kept. A form the
+setup makes is for everyone, and needs a key that can write. The tags a step
+gives are set in keepr, and kept when a setup changes the form.
 
 ## Related lists
 

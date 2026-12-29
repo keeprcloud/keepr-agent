@@ -198,7 +198,7 @@ demand rather than up front.
 | how much, how many, the average — totals by month or by category | `references/charts.md` |
 | put records in — a sentence, a list, a spreadsheet, a document, files; change items already there, one or many; a comment on an item; move items that are on the wrong card to the right one, or promote one line of a repeating group to an item | `references/adding.md` |
 | make or change a card — add an element, rename a field, create a card; start keeping a new kind of record (Discover first: a ready-made bundle may already hold it; read what it holds by type, preview the scenario and the parts they want into their collection, and add exactly that once they say yes) | `references/cards.md` |
-| set up a collection — tile, table, form and page layouts, filters, quick adds, rules ("when X, do Y"), notifications; see or pause its rules; who changed what | `references/setup.md` |
+| set up a collection — tile, table, form and page layouts, filters, quick adds, multi adds, rules ("when X, do Y"), notifications; see or pause its rules; who changed what | `references/setup.md` |
 | move in from Jira or Azure DevOps — import their exported CSV into a Software delivery collection, or send its work back out | `references/sdlc-import.md` |
 | filter with a query — the `q` syntax, dates and their weekday, hour or month, who added it, operators | `references/kql.md` |
 
@@ -217,7 +217,7 @@ Two rules hold in every chapter:
 
 ## This copy
 
-This is keepr skill **2.120.0**. Every fact that changes comes from keepr, so a
+This is keepr skill **2.121.0**. Every fact that changes comes from keepr, so a
 copy a release behind is still right about the way of working.
 
 ## Files
