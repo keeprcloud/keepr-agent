@@ -3,6 +3,18 @@
 Each release lists the two versions it carries: the skill's (which is also the
 plugin's) and the server's.
 
+## 2.121.2 — 2027-01-01
+
+Skill 2.121.2, keepr-mcp 0.104.2. Also the first release of 2.121.1, below.
+
+- Your assistant knows that only a collection's managers write its tours, signed in to keepr. It reads a tour as before; asked to add or change one, it says so and gives you the text and a link instead of trying.
+
+## 2.121.1 — 2027-01-01
+
+Skill 2.121.1, keepr-mcp 0.104.1.
+
+- The skill and the connector know one more row code from keepr's published contract, invalid_tour: a record of keepr's Tour card that is not a tour keepr can show. The error names the step and the field to mend, never the text; that row fails alone and the others land.
+
 ## 2.121.0 — 2026-12-28
 
 Skill 2.121.0, keepr-mcp 0.104.0.
